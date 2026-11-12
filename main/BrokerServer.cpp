@@ -63,6 +63,17 @@ void BrokerServer::init_wifi_apsta() {
     ip_info.gw.addr = esp_ip4addr_aton(WIFI_STATIC_GW);
     ip_info.netmask.addr = esp_ip4addr_aton(WIFI_STATIC_MASK);
     esp_netif_set_ip_info(sta_netif, &ip_info);
+
+    // Назначаем основной DNS (шлюз роутера) и резервный (8.8.8.8)
+    esp_netif_dns_info_t dns_main = {};
+    dns_main.ip.u_addr.ip4.addr = esp_ip4addr_aton(WIFI_STATIC_GW);
+    dns_main.ip.type = ESP_IPADDR_TYPE_V4;
+    ESP_ERROR_CHECK(esp_netif_set_dns_info(sta_netif, ESP_NETIF_DNS_MAIN, &dns_main));
+
+    esp_netif_dns_info_t dns_backup = {};
+    dns_backup.ip.u_addr.ip4.addr = esp_ip4addr_aton("8.8.8.8");
+    dns_backup.ip.type = ESP_IPADDR_TYPE_V4;
+    ESP_ERROR_CHECK(esp_netif_set_dns_info(sta_netif, ESP_NETIF_DNS_BACKUP, &dns_backup));
 #else
     (void)sta_netif;
 #endif

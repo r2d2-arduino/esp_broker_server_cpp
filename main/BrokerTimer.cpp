@@ -88,35 +88,39 @@ time_t BrokerTimer::load_time() {
 
 bool BrokerTimer::sync_time() {
     ESP_LOGD(TAG, "Sync time");
-    
-    // Установка часового пояса (устанавливаем системную переменную TZ)
-    // Например, для Киева/Восточной Европы: "EET-2EEST,M3.5.0/3,M10.5.0/4"
-    // Но так как у вас TIMEZONE = 2, можно задать статический оффсет.
+
     char tz_str[32];
-    snprintf(tz_str, sizeof(tz_str), "UTC-%d", TIMEZONE); // UTC-2 означает сдвиг +2 
+    snprintf(tz_str, sizeof(tz_str), "UTC-%d", TIMEZONE);
     setenv("TZ", tz_str, 1);
     tzset();
 
+    // Останавливаем SNTP, если он уже был запущен ранее
+    if (esp_sntp_enabled()) {
+        esp_sntp_stop();
+    }
+
     esp_sntp_setoperatingmode(SNTP_OPMODE_POLL);
-    esp_sntp_setservername(0, TIME_HOST); // "2.europe.pool.ntp.org"
+    esp_sntp_setservername(0, TIME_HOST);
     esp_sntp_init();
 
-    // Ждем получения времени
     int retry = 0;
     const int retry_count = 10;
     while (esp_sntp_get_sync_status() == SNTP_SYNC_STATUS_RESET && ++retry < retry_count) {
         ESP_LOGI(TAG, "Waiting for system time to be set... (%d/%d)", retry, retry_count);
-        vTaskDelay(2000 / portTICK_PERIOD_MS); // Блокирующая задержка FreeRTOS 2 сек
+        vTaskDelay(pdMS_TO_TICKS(2000));
     }
 
     time_t now;
     time(&now);
     struct tm timeinfo;
     localtime_r(&now, &timeinfo);
-    
+
     if (timeinfo.tm_year + 1900 > 2020) {
         time_actualed = true;
-        ESP_LOGI(TAG, "Time synchronized");
+        save_time(); // Сразу сохраняем актуальное время в /db/timer
+        ESP_LOGI(TAG, "Time synchronized: %02d.%02d.%04d %02d:%02d:%02d",
+                 timeinfo.tm_mday, timeinfo.tm_mon + 1, timeinfo.tm_year + 1900,
+                 timeinfo.tm_hour, timeinfo.tm_min, timeinfo.tm_sec);
         return true;
     } else {
         ESP_LOGE(TAG, "Error syncing time");
