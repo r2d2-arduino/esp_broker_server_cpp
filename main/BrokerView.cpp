@@ -156,4 +156,162 @@ std::string BrokerView::pageDevice(const DeviceMap& brokList, const std::string&
                      << "<a class=\"edit-icon\" href=\"/" << device << "/" << sensor
                      << "/edit\">✎</a></div></form></div>";
             } else if (params.type == "photo") {
-                html << "<div class=\"sensor photo\"><img src=\"" << params
+                html << "<div class=\"sensor photo\"><img src=\"" << params.link
+                     << "\" name=\"myCam\" onload=\"refreshSrc(this)\">"
+                     << "<div class=\"toggle-label\">" << params.name << " " << unit
+                     << "<a class=\"edit-icon\" href=\"/" << device << "/" << sensor
+                     << "/edit\">✎</a></div></div>";
+            } else if (params.type == "text") {
+                html << "<div class=\"sensor text\"><div class=\"bigval bord\">" << sdata.value << "</div>"
+                     << "<div class=\"toggle-label\">" << params.name << " " << unit
+                     << "<a class=\"edit-icon\" href=\"/" << device << "/" << sensor
+                     << "/edit\">✎</a></div></div>";
+            } else {
+                // Виджет стрелочного индикатора (speedometer / gauge)
+                int range = params.max - params.min;
+                double deg = (range != 0) ? ((value - params.min) / static_cast<double>(range)) * 180.0 : 0.0;
+
+                char deg_buf[32];
+                snprintf(deg_buf, sizeof(deg_buf), "%.2f", deg);
+
+                char val_buf[32];
+                int acc = std::max(0, std::min(params.accuracy, 6));
+                snprintf(val_buf, sizeof(val_buf), "%.*f", acc, value);
+
+                html << "<div class=\"sensor speedometer\"><a href=\"/" << device << "/" << sensor
+                     << "\" class=\"gauge-wrapper\">"
+                     << "<div class=\"gauge four\"><div class=\"slice-colors " << rv << "\">"
+                     << R"(<div class="st slice-item"></div>
+<div class="st slice-item"></div>
+<div class="st slice-item"></div>
+<div class="st slice-item"></div>
+</div>)"
+                     << "<div class=\"needle\" style=\"transform: rotate(" << deg_buf << "deg);\"></div>"
+                     << "<div class=\"gauge-center\"><div class=\"number\">" << val_buf << "</div></div></div></a>"
+                     << "<div class=\"label\">" << params.name << " " << unit
+                     << "<a class=\"edit-icon\" href=\"/" << device << "/" << sensor
+                     << "/edit\">✎</a></div></div>";
+            }
+        }
+    }
+
+    html << "</body></html>";
+    return html.str();
+}
+
+std::string BrokerView::pageChart(const std::string& device, const std::string& sensor,
+                                  time_t updated, const std::string& currPeriod) {
+    SensorParams params = BrokerConf::getParams(device, sensor);
+
+    BrokerStat stat_engine;
+    ChartData stat = stat_engine.get_chart_data_n_labels(device, sensor, currPeriod, updated);
+
+    std::string period_suffix = !currPeriod.empty()
+                                    ? currPeriod.substr(0, currPeriod.size() - 1)
+                                    : "";
+
+    std::ostringstream html;
+    html << "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"UTF-8\"><title>"
+         << to_upper(sensor) << " : " << to_upper(currPeriod) << "</title>"
+         << R"(<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="/micro-graph.min.gz.js"></script>
+<link rel="stylesheet" type="text/css" href="/style.css" />
+</head><body>
+<h1><a href='/'>Top</a> / <a href='/)" << device << "'>" << device << "</a> / " << sensor << "</h1><div>";
+
+    const char* all_periods[] = {"minutes", "hours", "days", "weeks", "months"};
+    for (const char* period : all_periods) {
+        if (currPeriod == period) {
+            html << "<div class='disbtn'>" << period << "</div>";
+        } else {
+            html << " <a class='btn' href = '/" << device << "/" << sensor << "/" << period << "'>"
+                 << period << "</a> ";
+        }
+    }
+
+    html << R"(<canvas id="chart"></canvas>
+<script>
+const data = {
+    title: ")" << params.name << R"(",
+    xScale: [{ suffix: ")" << period_suffix << R"(", labels: [)" << join_strings(stat.labels, ", ") << R"(] }],
+    yScale: [{ suffix: ")" << params.unit << R"(", start: )" << params.min << ", end: " << params.max << R"(}],
+    values: [ [)" << join_strings(stat.data, ", ") << R"(] ],
+    names: [")" << sensor << R"("],
+    colors: ['#743ee2'],
+    height: 300,
+    gradient: [1],
+};
+const chart = new MicroGraph('chart', data);
+</script>
+</body></html>)";
+
+    return html.str();
+}
+
+std::string BrokerView::pageEditSensor(const std::string& device, const std::string& sensor) {
+    SensorParams params = BrokerConf::getParams(device, sensor);
+
+    std::ostringstream html;
+    html << "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"UTF-8\"><title>Edit "
+         << to_upper(sensor) << "</title>"
+         << R"(<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="/main.js"></script>
+<link rel="stylesheet" type="text/css" href="/style.css" />
+</head><body>
+<h1><a href='/'>Top</a> / <a href='/)" << device << "'>" << device << "</a> / " << sensor << "</h1><div>"
+         << "<form class=\"edit\" action=\"/" << device << "/" << sensor << "/edit\" method=\"post\">"
+         << "<div class=\"frow\"><label>Type:</label>"
+         << "<input type=\"radio\" name=\"type\" id=\"type0\" " << (params.type == "default" ? "checked" : "") << " value=\"default\"/><label for=\"type0\" >Default</label>"
+         << "<input type=\"radio\" name=\"type\" id=\"type1\" " << (params.type == "switch" ? "checked" : "") << " value=\"switch\" /><label for=\"type1\" >Switch</label>"
+         << "<input type=\"radio\" name=\"type\" id=\"type2\" " << (params.type == "photo" ? "checked" : "") << " value=\"photo\" /><label for=\"type2\" >Photo</label>"
+         << "<input type=\"radio\" name=\"type\" id=\"type3\" " << (params.type == "text" ? "checked" : "") << " value=\"text\" /><label for=\"type3\" >Text</label></div>"
+
+         << "<div class=\"frow\"><label for=\"name\" >Name: </label>"
+         << "<input title=\"Name of sensor\" placeholder=\"Label of sensor\" type=\"text\" id=\"name\" name=\"name\" value=\"" << params.name << "\" maxlength=12 /></div>"
+
+         << "<div class=\"frow\"><label for=\"unit\" >Unit: </label>"
+         << "<input title=\"Unit of sensor\" placeholder=\"Unit of sensor\" type=\"text\" id=\"unit\" name=\"unit\" value=\"" << params.unit << "\" maxlength=6 /></div>"
+
+         << "<div class=\"frow\"><label for=\"min\" >Min: </label>"
+         << "<input title=\"Min value in chart\" placeholder=\"Min value in chart\" type=\"number\" id=\"min\" name=\"min\" value=\"" << params.min << "\" /></div>"
+
+         << "<div class=\"frow\"><label for=\"max\" >Max: </label>"
+         << "<input title=\"Max value in chart\" placeholder=\"Max value in chart\" type=\"number\" id=\"max\" name=\"max\" value=\"" << params.max << "\" /></div>"
+
+         << "<div class=\"frow\"><label for=\"accuracy\" >Accuracy: </label>"
+         << "<input title=\"Accuracy of value\" placeholder=\"0..4\" type=\"number\" id=\"accuracy\" name=\"accuracy\" value=\"" << params.accuracy << "\" maxlength=1 min=0 max=4 /></div>"
+
+         << "<div class=\"frow\"><label>Revertion:</label>"
+         << "<input type=\"radio\" name=\"revert\" id=\"revert0\" " << (params.revert == 0 ? "checked" : "") << " value=\"0\"/><label for=\"revert0\" >min to Max</label>"
+         << "<input type=\"radio\" name=\"revert\" id=\"revert1\" " << (params.revert == 1 ? "checked" : "") << " value=\"1\" /><label for=\"revert1\" >Max to min</label></div>"
+
+         << "<div class=\"frow\"><label for=\"link\" >Link: </label>"
+         << "<input title=\"Link of device\" placeholder=\"Link of device\" type=\"text\" id=\"link\" name=\"link\" value=\"" << params.link << "\" maxlength=250 /></div>"
+
+         << "<input class=\"btn del\" type=\"button\" id=\"" << device << "&" << sensor
+         << "\" onclick=\"delSensor(this)\" value=\"Delete\" /><input class=\"btn save\" type=\"submit\" value=\"Save\" /></form>"
+         << "</div></body></html>";
+
+    return html.str();
+}
+
+std::string BrokerView::pageAddSensor(const std::string& device) {
+    std::ostringstream html;
+    html << R"(<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><title>Add sensor</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="/main.js"></script>
+<link rel="stylesheet" type="text/css" href="/style.css" />
+</head><body>
+<h1><a href='/'>Top</a> / Add new sensor</h1><div>
+<form class="edit" action="/" method="post">
+<div class="frow"><label for="device" >Device: </label>
+<input title="Name of device" placeholder="Name of device" type="text" id="device" name="device" value=")" << device << R"(" maxlength=12 /></div>
+<div class="frow"><label for="sensor" >Sensor: </label>
+<input title="Name of sensor" placeholder="Name of sensor" type="text" id="sensor" name="sensor" value="" maxlength=12 /></div>
+<div class="frow"><label for="value" >Value: </label>
+<input title="Initial value" placeholder="Initial value" type="text" id="value" name="value" value="0" maxlength=6 /></div>
+<input class="btn save" type="submit" value="Save" /></form>
+</div></body></html>)";
+
+    return html.str();
+}

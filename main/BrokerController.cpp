@@ -205,7 +205,7 @@ HttpResponse BrokerController::parse_http_request(const std::string& path, const
     else if (ends_with(part[0], ".css") || ends_with(part[0], ".js") || 
              ends_with(part[0], ".ico") || ends_with(part[0], ".jpg")) {
         
-        std::ifstream file("/db/" + part[0], std::ios::binary);
+        std::ifstream file("/web/" + part[0], std::ios::binary);
         if (file) {
             std::ostringstream ss;
             ss << file.rdbuf();

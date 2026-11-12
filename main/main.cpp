@@ -44,6 +44,18 @@ static void init_filesystem() {
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to mount /backup (%s)", esp_err_to_name(ret));
     }
+
+    // Монтируем раздел /web
+    esp_vfs_spiffs_conf_t web_conf = {
+        .base_path = "/web",
+        .partition_label = "web",
+        .max_files = 5,
+        .format_if_mount_failed = false
+    };
+    ret = esp_vfs_spiffs_register(&web_conf);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to mount /web (%s)", esp_err_to_name(ret));
+    }
 }
 
 extern "C" void app_main(void) {

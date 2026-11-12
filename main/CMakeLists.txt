@@ -8,7 +8,7 @@ idf_component_register(
         "BrokerConf.cpp"
         "BrokerView.cpp"
     INCLUDE_DIRS
-        "."
+        "."      
     REQUIRES
         nvs_flash
         esp_wifi
@@ -19,3 +19,5 @@ idf_component_register(
         json
         spiffs
 )
+
+spiffs_create_partition_image(web ../spiffs_web FLASH_IN_PROJECT)

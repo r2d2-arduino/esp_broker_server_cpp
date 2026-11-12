@@ -32,5 +32,6 @@
     "--background-index",
     "--query-driver=**",
     "--compile-commands-dir=e:\\Hobby\\esp32\\Projects_cpp\\Broker\\Server\\build"
-  ]
+  ],
+  "idf.flashType": "UART"
 }

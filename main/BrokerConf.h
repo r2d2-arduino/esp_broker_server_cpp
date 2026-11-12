@@ -6,17 +6,17 @@
 // ======== СИСТЕМНЫЕ КОНСТАНТЫ (аналог config.py) ========
 
 constexpr const char* SSID               = "Arthur";
-constexpr const char* PASSWORD           = "wifi_pwd";
+constexpr const char* PASSWORD           = "Absoluter9";
 
 // Раскомментируйте для статического IP клиента (аналог WIFI_ADDR в config.py)
 #define USE_STATIC_WIFI_IP
-constexpr const char* WIFI_STATIC_IP     = "192.168.0.110";
+constexpr const char* WIFI_STATIC_IP     = "192.168.0.120";
 constexpr const char* WIFI_STATIC_MASK   = "255.255.255.0";
 constexpr const char* WIFI_STATIC_GW     = "192.168.0.1";
 
-constexpr const char* AP_SSID            = "ESP-NET";
-constexpr const char* AP_PASSWORD        = "ap_pwd";
-constexpr int         AP_MAX_CLIENTS     = 16; // В BrokerServer автоматически ограничится до 10
+constexpr const char* AP_SSID            = "ESP-TEST";
+constexpr const char* AP_PASSWORD        = "absolut1";
+constexpr int         AP_MAX_CLIENTS     = 10;
 constexpr int         AP_CHANNEL         = 10;
 
 constexpr int         SOCKET_PORT        = 80;
