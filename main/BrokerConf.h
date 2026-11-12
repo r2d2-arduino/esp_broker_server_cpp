@@ -6,7 +6,7 @@
 // ======== СИСТЕМНЫЕ КОНСТАНТЫ (аналог config.py) ========
 
 constexpr const char* SSID               = "Arthur";
-constexpr const char* PASSWORD           = "Absoluter9";
+constexpr const char* PASSWORD           = "wifi_password";
 
 // Раскомментируйте для статического IP клиента (аналог WIFI_ADDR в config.py)
 #define USE_STATIC_WIFI_IP
