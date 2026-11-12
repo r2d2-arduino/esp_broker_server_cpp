@@ -2,6 +2,7 @@
 #include "BrokerConf.h" // Для констант вроде TIMEZONE и WIFI паролей
 #include "esp_log.h"
 #include "esp_sntp.h"
+#include "esp_wifi.h"
 #include "esp_http_client.h"
 #include "cJSON.h"
 #include <fstream>
@@ -11,6 +12,8 @@
 #include <sys/stat.h>
 
 static const char *TAG = "BrokerTimer";
+
+std::atomic<bool> BrokerTimer::wifi_actualed{false};
 
 BrokerTimer::BrokerTimer() {
     load_time();
@@ -87,48 +90,71 @@ time_t BrokerTimer::load_time() {
 }
 
 bool BrokerTimer::sync_time() {
-    ESP_LOGD(TAG, "Sync time");
-
-    char tz_str[32];
-    snprintf(tz_str, sizeof(tz_str), "UTC-%d", TIMEZONE);
-    setenv("TZ", tz_str, 1);
-    tzset();
-
-    // Останавливаем SNTP, если он уже был запущен ранее
-    if (esp_sntp_enabled()) {
-        esp_sntp_stop();
-    }
-
-    esp_sntp_setoperatingmode(SNTP_OPMODE_POLL);
-    esp_sntp_setservername(0, TIME_HOST);
-    esp_sntp_init();
-
-    int retry = 0;
-    const int retry_count = 10;
-    while (esp_sntp_get_sync_status() == SNTP_SYNC_STATUS_RESET && ++retry < retry_count) {
-        ESP_LOGI(TAG, "Waiting for system time to be set... (%d/%d)", retry, retry_count);
-        vTaskDelay(pdMS_TO_TICKS(2000));
-    }
-
-    time_t now;
-    time(&now);
-    struct tm timeinfo;
-    localtime_r(&now, &timeinfo);
-
-    if (timeinfo.tm_year + 1900 > 2020) {
-        time_actualed = true;
-        save_time(); // Сразу сохраняем актуальное время в /db/timer
-        ESP_LOGI(TAG, "Time synchronized: %02d.%02d.%04d %02d:%02d:%02d",
-                 timeinfo.tm_mday, timeinfo.tm_mon + 1, timeinfo.tm_year + 1900,
-                 timeinfo.tm_hour, timeinfo.tm_min, timeinfo.tm_sec);
+    if (is_syncing.exchange(true)) {
         return true;
-    } else {
-        ESP_LOGE(TAG, "Error syncing time");
-        load_time();
-        return false;
     }
-}
 
+    xTaskCreate([](void* arg) {
+        BrokerTimer* self = static_cast<BrokerTimer*>(arg);
+
+        // Если связи с роутером нет — пробуем подключиться перед запросом NTP
+        if (!wifi_actualed.load()) {
+            self->launch_wifi();
+            int wifi_wait = 0;
+            while (!wifi_actualed.load() && wifi_wait++ < 10) {
+                vTaskDelay(pdMS_TO_TICKS(500)); // Ждём до 5 секунд получения IP
+            }
+        }
+
+        if (!wifi_actualed.load()) {
+            ESP_LOGW(TAG, "Cannot sync time: router is unreachable");
+            self->is_syncing = false;
+            vTaskDelete(nullptr);
+            return;
+        }
+
+        char tz_str[32];
+        snprintf(tz_str, sizeof(tz_str), "UTC-%d", TIMEZONE);
+        setenv("TZ", tz_str, 1);
+        tzset();
+
+        if (esp_sntp_enabled()) {
+            esp_sntp_stop();
+        }
+
+        esp_sntp_setoperatingmode(SNTP_OPMODE_POLL);
+        esp_sntp_setservername(0, TIME_HOST);
+        esp_sntp_init();
+
+        int retry = 0;
+        const int retry_count = 10;
+        while (esp_sntp_get_sync_status() == SNTP_SYNC_STATUS_RESET && ++retry < retry_count) {
+            ESP_LOGI(TAG, "Waiting for system time to be set... (%d/%d)", retry, retry_count);
+            vTaskDelay(pdMS_TO_TICKS(2000));
+        }
+
+        time_t now;
+        time(&now);
+        struct tm timeinfo;
+        localtime_r(&now, &timeinfo);
+
+        if (timeinfo.tm_year + 1900 > 2020) {
+            self->time_actualed = true;
+            self->save_time();
+            ESP_LOGI(TAG, "Time synchronized: %02d.%02d.%04d %02d:%02d:%02d",
+                     timeinfo.tm_mday, timeinfo.tm_mon + 1, timeinfo.tm_year + 1900,
+                     timeinfo.tm_hour, timeinfo.tm_min, timeinfo.tm_sec);
+        } else {
+            ESP_LOGE(TAG, "Error syncing time");
+            self->load_time();
+        }
+
+        self->is_syncing = false;
+        vTaskDelete(nullptr);
+    }, "sntp_sync", 3072, this, 3, nullptr);
+
+    return true;
+}
 // ======== ВОСХОД И ЗАКАТ ========
 
 void BrokerTimer::save_sunrise() {
@@ -226,14 +252,14 @@ struct tm BrokerTimer::get_time_from_int(time_t value) const {
 }
 
 void BrokerTimer::launch_wifi() {
-    // В C++ под ESP-IDF Wi-Fi настраивается в BrokerServer.
-    // Если Wi-Fi включен и получен IP, BrokerServer должен переключать флаг wifi_actualed.
-    // Оставляем пустым, пока не перейдем к сетевой части.
+    if (wifi_actualed.load()) {
+        return;
+    }
+    ESP_LOGI(TAG, "Attempting to connect STA to router...");
+    // Асинхронный вызов: если роутер недоступен, ESP-IDF сделает 1 попытку и не заблокирует AP
+    esp_wifi_connect();
 }
 
-void BrokerTimer::launch_wifi_2() {
-    // Аналогично
-}
 
 // ======== ПЛАНИРОВЩИК (EVENT SCHEDULER) ========
 
@@ -269,14 +295,15 @@ bool BrokerTimer::every_day() {
 
 bool BrokerTimer::every_hour() {
     ESP_LOGD(TAG, "* Every Hour");
+    if (!wifi_actualed.load()) {
+        launch_wifi();
+    }
     return true;
 }
 
 bool BrokerTimer::every_10_minute() {
     ESP_LOGD(TAG, "* Every 10 Minutes");
-    if (!wifi_actualed) {
-        launch_wifi();
-    }
+
     return true;
 }
 

@@ -196,11 +196,25 @@ HttpResponse BrokerController::parse_http_request(const std::string& path, const
         response.body = BrokerView::pageAddSensor(device);
     } 
     // 3. Синхронизация времени
-    else if (part[0] == "synchronize") {
+    /*else if (part[0] == "synchronize") {
         brotime.sync_time();
         response.code = 303;
         response.location = "/";
-    } 
+    } */
+    // 3. Синхронизация времени
+    else if (part[0] == "synchronize") {
+        brotime.sync_time();
+        response.code = 200;
+        response.content_type = "text/html";
+        response.body = R"(<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
+<meta http-equiv="refresh" content="4;url=/">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" type="text/css" href="/style.css" />
+<title>Syncing...</title></head><body>
+<h1>Synchronizing time...</h1>
+<p>Redirecting in 4 seconds. <a href="/">Go back now</a></p>
+</body></html>)";
+    }
     // 4. Статические файлы (.css, .js, .ico, .jpg)
     else if (ends_with(part[0], ".css") || ends_with(part[0], ".js") || 
              ends_with(part[0], ".ico") || ends_with(part[0], ".jpg")) {

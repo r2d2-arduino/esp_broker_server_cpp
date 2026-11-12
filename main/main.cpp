@@ -80,6 +80,7 @@ extern "C" void app_main(void) {
 
     // Удерживаем app_main активным, передавая управление планировщику FreeRTOS[cite: 30]
     while (true) {
+        server.tick();
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }

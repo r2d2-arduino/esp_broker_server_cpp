@@ -1,5 +1,6 @@
 #include "BrokerServer.h"
 #include "BrokerConf.h" // Константы SSID, PASSWORD, AP_SSID, AP_PASSWORD, SOCKET_PORT и др.
+#include "BrokerTimer.h"
 
 #include <cstring>
 #include <algorithm>
@@ -14,6 +15,8 @@
 #include "lwip/netdb.h"
 
 static const char* TAG = "BrokerServer";
+static int sta_boot_retries = 0;
+constexpr int MAX_STA_BOOT_RETRIES = 2;
 
 // Структура для передачи параметров в задачу клиента FreeRTOS
 struct ClientTaskContext {
@@ -35,14 +38,27 @@ BrokerServer::~BrokerServer() {
 void BrokerServer::wifi_event_handler(void* arg, esp_event_base_t event_base,
                                       int32_t event_id, void* event_data) {
     if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START) {
+        sta_boot_retries = 0;
         esp_wifi_connect();
-    } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
-        ESP_LOGW(TAG, "STA disconnected, retrying...");
-        esp_wifi_connect();
-    } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
+    } 
+    else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
+        BrokerTimer::set_wifi_connected(false);
+
+        if (sta_boot_retries < MAX_STA_BOOT_RETRIES) {
+            sta_boot_retries++;
+            ESP_LOGW(TAG, "Router not found, retry %d/%d...", sta_boot_retries, MAX_STA_BOOT_RETRIES);
+            esp_wifi_connect();
+        } else {
+            ESP_LOGW(TAG, "Router unavailable. Staying in AP mode until next scheduled retry.");
+        }
+    } 
+    else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
+        sta_boot_retries = 0;
+        BrokerTimer::set_wifi_connected(true);
         ip_event_got_ip_t* event = (ip_event_got_ip_t*)event_data;
         ESP_LOGI(TAG, "STA got IP: " IPSTR, IP2STR(&event->ip_info.ip));
-    } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_AP_STACONNECTED) {
+    } 
+    else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_AP_STACONNECTED) {
         ESP_LOGI(TAG, "Client connected to AP");
     }
 }
@@ -155,6 +171,11 @@ void BrokerServer::stop() {
         close(listen_sock);
         listen_sock = -1;
     }
+}
+
+void BrokerServer::tick() {
+    std::lock_guard<std::mutex> lock(controller_mutex);
+    controller.after_action();
 }
 
 void BrokerServer::accept_task(void* arg) {

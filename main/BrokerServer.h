@@ -53,4 +53,5 @@ public:
 
     void start();
     void stop();
+    void tick(); // Периодический вызов check_timer()
 };

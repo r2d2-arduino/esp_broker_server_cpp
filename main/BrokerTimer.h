@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <atomic>
 #include <time.h>
 #include <sys/time.h>
 
@@ -10,44 +11,38 @@ private:
     int prev_hour = 25;
     int prev_minute = 60;
 
-    bool wifi_actualed = false;
+    static std::atomic<bool> wifi_actualed;
     bool time_actualed = false;
     bool sunrise_actualed = false;
+    std::atomic<bool> is_syncing{false};
 
     std::string sunrise = "";
     std::string sunset = "";
-    
-    // Вспомогательная функция для HTTP GET (для API восхода/заката)
+
     std::string http_get_request(const std::string& url);
 
 public:
     BrokerTimer();
 
-    // ======== ВРЕМЯ И СИНХРОНИЗАЦИЯ ========
-    
+    static void set_wifi_connected(bool connected) { wifi_actualed = connected; }
+    static bool is_wifi_connected() { return wifi_actualed.load(); }
+
     time_t save_time();
     time_t load_time();
-    bool sync_time(); // SNT/NTP синхронизация
+    bool sync_time();
 
-    // ======== ВОСХОД И ЗАКАТ ========
-    
     void save_sunrise();
     void load_sunrise();
     bool sync_sunrise();
 
-    // ======== УТИЛИТЫ WIFI И ВРЕМЕНИ ========
-    
-    void launch_wifi(); 
-    void launch_wifi_2();
+    void launch_wifi();
 
-    time_t get_time_tz() const; // Время с учетом часового пояса
-    struct tm get_curr_time() const; // Распакованная структура tm
+    time_t get_time_tz() const;
+    struct tm get_curr_time() const;
     struct tm get_time_from_int(time_t value) const;
 
-    // ======== ПЛАНИРОВЩИК (SCHEDULER) ========
-    
-    void check_timer(); // Вызывается регулярно (на замену afterAction)
-    
+    void check_timer();
+
     bool every_day();
     bool every_hour();
     bool every_10_minute();
