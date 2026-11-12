@@ -1,0 +1,437 @@
+#include "BrokerServer.h"
+#include "BrokerConf.h" // Константы SSID, PASSWORD, AP_SSID, AP_PASSWORD, SOCKET_PORT и др.
+
+#include <cstring>
+#include <algorithm>
+#include <sstream>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_wifi.h"
+#include "esp_netif.h"
+#include "esp_log.h"
+#include "lwip/sockets.h"
+#include "lwip/netdb.h"
+
+static const char* TAG = "BrokerServer";
+
+// Структура для передачи параметров в задачу клиента FreeRTOS
+struct ClientTaskContext {
+    BrokerServer* server;
+    int client_sock;
+    std::string client_ip;
+};
+
+BrokerServer::BrokerServer(BrokerController& ctrl) : controller(ctrl) {
+    init_wifi_apsta();
+}
+
+BrokerServer::~BrokerServer() {
+    stop();
+}
+
+// ======== ИНИЦИАЛИЗАЦИЯ WI-FI (AP + STA) ========
+
+void BrokerServer::wifi_event_handler(void* arg, esp_event_base_t event_base,
+                                      int32_t event_id, void* event_data) {
+    if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START) {
+        esp_wifi_connect();
+    } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
+        ESP_LOGW(TAG, "STA disconnected, retrying...");
+        esp_wifi_connect();
+    } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
+        ip_event_got_ip_t* event = (ip_event_got_ip_t*)event_data;
+        ESP_LOGI(TAG, "STA got IP: " IPSTR, IP2STR(&event->ip_info.ip));
+    } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_AP_STACONNECTED) {
+        ESP_LOGI(TAG, "Client connected to AP");
+    }
+}
+
+void BrokerServer::init_wifi_apsta() {
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+
+    esp_netif_t* ap_netif = esp_netif_create_default_wifi_ap();
+    esp_netif_t* sta_netif = esp_netif_create_default_wifi_sta();
+    (void)ap_netif;
+
+    // Если в config задан статический IP для STA (аналог config.WIFI_ADDR)
+#ifdef USE_STATIC_WIFI_IP
+    esp_netif_dhcpc_stop(sta_netif);
+    esp_netif_ip_info_t ip_info = {};
+    ip_info.ip.addr = esp_ip4addr_aton(WIFI_STATIC_IP);
+    ip_info.gw.addr = esp_ip4addr_aton(WIFI_STATIC_GW);
+    ip_info.netmask.addr = esp_ip4addr_aton(WIFI_STATIC_MASK);
+    esp_netif_set_ip_info(sta_netif, &ip_info);
+#else
+    (void)sta_netif;
+#endif
+
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(
+        WIFI_EVENT, ESP_EVENT_ANY_ID, &BrokerServer::wifi_event_handler, this, nullptr));
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(
+        IP_EVENT, IP_EVENT_STA_GOT_IP, &BrokerServer::wifi_event_handler, this, nullptr));
+
+    // Настройка точки доступа (AP)
+    wifi_config_t ap_config = {};
+    strncpy((char*)ap_config.ap.ssid, AP_SSID, sizeof(ap_config.ap.ssid));
+    ap_config.ap.ssid_len = strlen(AP_SSID);
+    strncpy((char*)ap_config.ap.password, AP_PASSWORD, sizeof(ap_config.ap.password));
+    ap_config.ap.channel = AP_CHANNEL;
+    // Аппаратный лимит ESP32 для SoftAP — 10 клиентов (в config.py было 16)
+    ap_config.ap.max_connection = std::min(AP_MAX_CLIENTS, 10);
+    ap_config.ap.authmode = (strlen(AP_PASSWORD) == 0) ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA_WPA2_PSK;
+
+    // Настройка клиента (STA)
+    wifi_config_t sta_config = {};
+    strncpy((char*)sta_config.sta.ssid, SSID, sizeof(sta_config.sta.ssid));
+    strncpy((char*)sta_config.sta.password, PASSWORD, sizeof(sta_config.sta.password));
+
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_config));
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &sta_config));
+    ESP_ERROR_CHECK(esp_wifi_start());
+
+    ESP_LOGI(TAG, "Wi-Fi APSTA started. AP SSID: %s", AP_SSID);
+}
+
+// ======== ЗАПУСК И ОСТАНОВКА СЕРВЕРА ========
+
+void BrokerServer::start() {
+    if (is_running) return;
+
+    listen_sock = socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
+    if (listen_sock < 0) {
+        ESP_LOGE(TAG, "Unable to create socket: errno %d", errno);
+        return;
+    }
+
+    int opt = 1;
+    setsockopt(listen_sock, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+
+    struct sockaddr_in dest_addr = {};
+    dest_addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    dest_addr.sin_family = AF_INET;
+    dest_addr.sin_port = htons(SOCKET_PORT);
+
+    if (bind(listen_sock, (struct sockaddr*)&dest_addr, sizeof(dest_addr)) != 0) {
+        ESP_LOGE(TAG, "Socket unable to bind: errno %d", errno);
+        close(listen_sock);
+        listen_sock = -1;
+        return;
+    }
+
+    if (listen(listen_sock, SOCKET_MAX_CLIENTS) != 0) {
+        ESP_LOGE(TAG, "Error occurred during listen: errno %d", errno);
+        close(listen_sock);
+        listen_sock = -1;
+        return;
+    }
+
+    is_running = true;
+    ESP_LOGI(TAG, "Broker-Server listening on port %d...", SOCKET_PORT);
+
+    // Запускаем фоновую задачу приёма подключений
+    xTaskCreate(&BrokerServer::accept_task, "broker_accept", 4096, this, 5, nullptr);
+}
+
+void BrokerServer::stop() {
+    is_running = false;
+    if (listen_sock >= 0) {
+        close(listen_sock);
+        listen_sock = -1;
+    }
+}
+
+void BrokerServer::accept_task(void* arg) {
+    BrokerServer* self = static_cast<BrokerServer*>(arg);
+
+    while (self->is_running) {
+        struct sockaddr_in source_addr;
+        socklen_t addr_len = sizeof(source_addr);
+        int client_sock = accept(self->listen_sock, (struct sockaddr*)&source_addr, &addr_len);
+
+        if (client_sock < 0) {
+            if (self->is_running) {
+                ESP_LOGW(TAG, "Accept error: errno %d", errno);
+                vTaskDelay(pdMS_TO_TICKS(50));
+            }
+            continue;
+        }
+
+        if (self->conn_cnt >= SOCKET_MAX_CLIENTS) {
+            ESP_LOGW(TAG, "Max clients reached, rejecting connection");
+            close(client_sock);
+            continue;
+        }
+
+        char ip_str[16];
+        inet_ntoa_r(source_addr.sin_addr, ip_str, sizeof(ip_str));
+
+        auto* ctx = new ClientTaskContext{self, client_sock, std::string(ip_str)};
+        // Выделяем 8 КБ стека под задачу клиента (для работы с std::string и файлами)
+        if (xTaskCreate(&BrokerServer::client_task, "broker_client", 8192, ctx, 5, nullptr) != pdPASS) {
+            ESP_LOGE(TAG, "Failed to create client task");
+            close(client_sock);
+            delete ctx;
+        }
+    }
+
+    vTaskDelete(nullptr);
+}
+
+void BrokerServer::client_task(void* arg) {
+    ClientTaskContext* ctx = static_cast<ClientTaskContext*>(arg);
+    ctx->server->handle_client(ctx->client_sock, ctx->client_ip);
+    delete ctx;
+    vTaskDelete(nullptr);
+}
+
+// ======== ОБРАБОТКА КЛИЕНТА ========
+
+void BrokerServer::send_all(int sock, const std::string& data) {
+    size_t total_sent = 0;
+    const char* ptr = data.data();
+    size_t len = data.size();
+
+    while (total_sent < len) {
+        ssize_t sent = send(sock, ptr + total_sent, len - total_sent, 0);
+        if (sent <= 0) {
+            break;
+        }
+        total_sent += sent;
+    }
+}
+
+void BrokerServer::handle_client(int client_sock, const std::string& client_ip) {
+    conn_cnt++;
+
+    // Таймаут на чтение/запись 5 секунд (как conn.settimeout(5.0) в Python)
+    struct timeval tv = { .tv_sec = 5, .tv_usec = 0 };
+    setsockopt(client_sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(client_sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    std::string raw_request;
+    char rx_buf[1024];
+    ssize_t len = recv(client_sock, rx_buf, sizeof(rx_buf) - 1, 0);
+
+    if (len > 0) {
+        raw_request.append(rx_buf, len);
+
+        // Если это POST-запрос и тело пришло отдельным TCP-пакетом, дочитываем его
+        size_t header_end = raw_request.find("\r\n\r\n");
+        if (header_end != std::string::npos) {
+            size_t cl_pos = raw_request.find("Content-Length:");
+            if (cl_pos == std::string::npos) {
+                cl_pos = raw_request.find("content-length:");
+            }
+            if (cl_pos != std::string::npos && cl_pos < header_end) {
+                size_t val_start = cl_pos + 15;
+                size_t val_end = raw_request.find("\r\n", val_start);
+                int content_length = std::stoi(raw_request.substr(val_start, val_end - val_start));
+                size_t body_received = raw_request.size() - (header_end + 4);
+
+                while ((int)body_received < content_length) {
+                    ssize_t r = recv(client_sock, rx_buf, sizeof(rx_buf) - 1, 0);
+                    if (r <= 0) break;
+                    raw_request.append(rx_buf, r);
+                    body_received += r;
+                }
+            }
+        }
+
+        ParsedRequest req = parse_request(raw_request);
+        req.client_ip = client_ip;
+
+        if (req.type == RequestType::PLAIN) {
+            std::string plain_resp;
+            {
+                std::lock_guard<std::mutex> lock(controller_mutex);
+                plain_resp = controller.parse_broker_request(req.path);
+            }
+            send_all(client_sock, plain_resp);
+        } 
+        else if (req.type == RequestType::HTTP) {
+            HttpResponse resp;
+            {
+                std::lock_guard<std::mutex> lock(controller_mutex);
+                resp = controller.parse_http_request(req.path, req.params);
+            }
+
+            std::string headers;
+            if (resp.code == 404) {
+                headers = "HTTP/1.1 404 Not Found\r\n"
+                          "Content-Type: text/plain; charset=utf-8\r\n"
+                          "Connection: close\r\n\r\n"
+                          "Error: Invalid URL";
+                send_all(client_sock, headers);
+            } 
+            else if (resp.code == 303) {
+                std::string loc = resp.location.empty() ? "/" : resp.location;
+                headers = "HTTP/1.1 303 See Other\r\n"
+                          "Location: " + loc + "\r\n"
+                          "Connection: close\r\n\r\n";
+                send_all(client_sock, headers);
+            } 
+            else if (resp.code == 500) {
+                headers = "HTTP/1.1 500 Internal Server Error\r\n"
+                          "Content-Type: text/plain; charset=utf-8\r\n"
+                          "Connection: close\r\n\r\n"
+                          "Error: Internal Server Error";
+                send_all(client_sock, headers);
+            } 
+            else {
+                headers = "HTTP/1.1 200 OK\r\n";
+
+                // Поддержка предварительно сжатых JS-файлов (.gz.js)
+                if (req.path.size() >= 6 &&
+                    req.path.compare(req.path.size() - 6, 6, ".gz.js") == 0) {
+                    headers += "Content-Encoding: gzip\r\n";
+                }
+
+                if (resp.content_type == "text/html") {
+                    headers += "Cache-Control: no-cache\r\n";
+                } else {
+                    headers += "Cache-Control: max-age=31536000, immutable\r\n";
+                }
+
+                if (resp.content_type == "image/x-icon") {
+                    headers += "Content-Type: " + resp.content_type + "\r\n";
+                } else {
+                    headers += "Content-Type: " + resp.content_type + "; charset=utf-8\r\n";
+                }
+
+                headers += "Content-Length: " + std::to_string(resp.body.size()) + "\r\n";
+                headers += "X-Content-Type-Options: nosniff\r\n";
+                headers += "Connection: close\r\n\r\n";
+
+                send_all(client_sock, headers);
+                if (!resp.body.empty()) {
+                    send_all(client_sock, resp.body);
+                }
+            }
+        }
+    }
+
+    close(client_sock);
+    conn_cnt--;
+
+    {
+        std::lock_guard<std::mutex> lock(controller_mutex);
+        controller.after_action();
+    }
+}
+
+// ======== ПАРСИНГ ЗАПРОСОВ И URL-ДЕКОДИРОВАНИЕ ========
+
+ParsedRequest BrokerServer::parse_request(const std::string& raw_request) {
+    ParsedRequest data;
+
+    // Убираем завершающие \r\n для сырых команд
+    std::string trimmed = raw_request;
+    while (!trimmed.empty() && (trimmed.back() == '\r' || trimmed.back() == '\n')) {
+        trimmed.pop_back();
+    }
+    if (trimmed.empty()) return data;
+
+    size_t first_line_end = raw_request.find("\r\n");
+    std::string first_line = (first_line_end != std::string::npos)
+                                 ? raw_request.substr(0, first_line_end)
+                                 : trimmed;
+
+    // Разбиваем первую строку по пробелам
+    std::vector<std::string> tokens;
+    std::istringstream iss(first_line);
+    std::string tok;
+    while (iss >> tok) {
+        tokens.push_back(tok);
+    }
+
+    if (tokens.size() == 1) {
+        // PLAIN-запрос от датчика или панели (например: pub/meteo/temp/28.7)
+        std::string path = tokens[0];
+        if (!path.empty() && path.back() == '/') {
+            path.pop_back();
+        }
+        data.type = RequestType::PLAIN;
+        data.path = path;
+    } 
+    else if (tokens.size() == 3) {
+        // HTTP-запрос: METHOD /path?query HTTP/1.1
+        data.type = RequestType::HTTP;
+        data.method = tokens[0];
+
+        std::string raw_uri = tokens[1];
+        std::string param_str;
+
+        size_t q_pos = raw_uri.find('?');
+        if (q_pos != std::string::npos) {
+            data.path = raw_uri.substr(0, q_pos);
+            param_str = raw_uri.substr(q_pos + 1);
+        } else {
+            data.path = raw_uri;
+        }
+
+        if (data.path.size() > 1 && data.path.back() == '/') {
+            data.path.pop_back();
+        }
+
+        // Извлекаем тело POST-запроса (после пустой строки \r\n\r\n)
+        size_t body_pos = raw_request.find("\r\n\r\n");
+        if (body_pos != std::string::npos) {
+            std::string body = raw_request.substr(body_pos + 4);
+            if (!body.empty()) {
+                if (!param_str.empty()) param_str += "&";
+                param_str += body;
+            }
+        }
+
+        data.params = parse_query_params(param_str);
+    }
+
+    return data;
+}
+
+std::unordered_map<std::string, std::string> BrokerServer::parse_query_params(const std::string& param_str) {
+    std::unordered_map<std::string, std::string> result;
+    if (param_str.empty()) return result;
+
+    std::istringstream ss(param_str);
+    std::string pair;
+    while (std::getline(ss, pair, '&')) {
+        size_t eq_pos = pair.find('=');
+        if (eq_pos != std::string::npos) {
+            std::string key = url_decode(pair.substr(0, eq_pos));
+            std::string val = url_decode(pair.substr(eq_pos + 1));
+            result[key] = val;
+        }
+    }
+    return result;
+}
+
+std::string BrokerServer::url_decode(const std::string& str) {
+    std::string result;
+    result.reserve(str.size());
+
+    for (size_t i = 0; i < str.size(); ++i) {
+        if (str[i] == '+') {
+            result += ' ';
+        } else if (str[i] == '%' && i + 2 < str.size()) {
+            std::string hex = str.substr(i + 1, 2);
+            char* endptr = nullptr;
+            long val = std::strtol(hex.c_str(), &endptr, 16);
+            if (endptr == hex.c_str() + 2) {
+                result += static_cast<char>(val);
+                i += 2;
+            } else {
+                result += '%';
+            }
+        } else {
+            result += str[i];
+        }
+    }
+    return result;
+}

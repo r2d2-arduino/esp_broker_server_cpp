@@ -1,0 +1,279 @@
+#include "BrokerController.h"
+#include "BrokerTimer.h" // Создадим позже
+#include "BrokerStat.h"  // Создадим позже
+#include "BrokerConf.h"  // Создадим позже
+#include "BrokerView.h"  // Создадим позже
+
+#include <iostream>
+#include <sstream>
+#include <fstream>
+#include <sys/stat.h>
+#include <dirent.h>
+#include "cJSON.h"       // Встроенная в ESP-IDF библиотека для JSON
+
+BrokerController::BrokerController(BrokerTimer& timer, BrokerStat& stat) 
+    : brotime(timer), broker_stat(stat) 
+{
+    check_dirs();
+    conf_to_brok_list_migrate();
+}
+
+void BrokerController::after_action() {
+    brotime.check_timer();
+}
+
+// --- Вспомогательные функции для работы со строками ---
+std::vector<std::string> BrokerController::split(const std::string& str, char delimiter) {
+    std::vector<std::string> tokens;
+    std::string token;
+    std::istringstream tokenStream(str);
+    while (std::getline(tokenStream, token, delimiter)) {
+        if (!token.empty()) {
+            tokens.push_back(token);
+        }
+    }
+    return tokens;
+}
+
+bool BrokerController::ends_with(const std::string& str, const std::string& suffix) {
+    return str.size() >= suffix.size() && 
+           str.compare(str.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+// --- Инициализация файловой системы ---
+void BrokerController::check_dirs() {
+    // В ESP-IDF функция mkdir работает стандартно, если файловая система примонтирована
+    struct stat st = {0};
+    if (stat("/db", &st) == -1) {
+        mkdir("/db", 0777);
+    }
+    if (stat("/backup", &st) == -1) {
+        mkdir("/backup", 0777);
+    }
+}
+
+void BrokerController::conf_to_brok_list_migrate() {
+    DIR *dir;
+    struct dirent *ent;
+    if ((dir = opendir("/db")) != NULL) {
+        while ((ent = readdir(dir)) != NULL) {
+            std::string fname = ent->d_name;
+            if (ends_with(fname, ".conf")) {
+                std::vector<std::string> part = split(fname, '.');
+                if (part.size() >= 2) {
+                    insert_to_brok_list(part[0], part[1]);
+                }
+            }
+        }
+        closedir(dir);
+    }
+}
+
+void BrokerController::insert_to_brok_list(const std::string& device, const std::string& sensor, const std::string& value) {
+    brokList[device][sensor] = {value, brotime.get_time_tz()};
+}
+
+void BrokerController::update_time() {
+    // Генерация строки даты в формате DD.MM.YYYY
+    struct tm timeinfo = brotime.get_curr_time();
+    char strftime_buf[64];
+    // tm_mon начинается с 0, tm_year с 1900
+    snprintf(strftime_buf, sizeof(strftime_buf), "%02d.%02d.%04d", 
+             timeinfo.tm_mday, timeinfo.tm_mon + 1, timeinfo.tm_year + 1900);
+             
+    insert_to_brok_list("broker", "date", std::string(strftime_buf));
+}
+
+// --- Маршрутизация PLAIN-запросов (TCP-брокер) ---
+std::string BrokerController::parse_broker_request(const std::string& path) {
+    if (path.empty()) return "error:empty";
+
+    std::vector<std::string> part = split(path, '/');
+    int cnt = part.size();
+
+    if (part[0] == "pub") {
+        if (cnt < 4) return "error:paramcnt";
+        
+        insert_to_brok_list(part[1], part[2], part[3]);
+        broker_stat.insert(part[1], part[2], part[3], brotime.get_curr_time());
+        return "pub:ok";
+    } 
+    else if (part[0] == "ret") {
+        cJSON *root = cJSON_CreateObject(); // Создаем JSON объект
+        
+        if (cnt == 1) {
+            // Возврат всего brokList
+            for (const auto& dev_pair : brokList) {
+                cJSON *dev_obj = cJSON_CreateObject();
+                for (const auto& sen_pair : dev_pair.second) {
+                    cJSON *sen_arr = cJSON_CreateArray();
+                    cJSON_AddItemToArray(sen_arr, cJSON_CreateString(sen_pair.second.value.c_str()));
+                    cJSON_AddItemToArray(sen_arr, cJSON_CreateNumber(sen_pair.second.updated));
+                    cJSON_AddItemToObject(dev_obj, sen_pair.first.c_str(), sen_arr);
+                }
+                cJSON_AddItemToObject(root, dev_pair.first.c_str(), dev_obj);
+            }
+        } 
+        else if (cnt == 2) {
+            // Возврат данных одного устройства
+            auto it = brokList.find(part[1]);
+            if (it != brokList.end()) {
+                for (const auto& sen_pair : it->second) {
+                    cJSON *sen_arr = cJSON_CreateArray();
+                    cJSON_AddItemToArray(sen_arr, cJSON_CreateString(sen_pair.second.value.c_str()));
+                    cJSON_AddItemToArray(sen_arr, cJSON_CreateNumber(sen_pair.second.updated));
+                    cJSON_AddItemToObject(root, sen_pair.first.c_str(), sen_arr);
+                }
+            }
+        } 
+        else if (cnt == 3) {
+            // Возврат данных конкретного датчика
+            auto dev_it = brokList.find(part[1]);
+            if (dev_it != brokList.end()) {
+                auto sen_it = dev_it->second.find(part[2]);
+                if (sen_it != dev_it->second.end()) {
+                    cJSON *sen_arr = cJSON_CreateArray();
+                    cJSON_AddItemToArray(sen_arr, cJSON_CreateString(sen_it->second.value.c_str()));
+                    cJSON_AddItemToArray(sen_arr, cJSON_CreateNumber(sen_it->second.updated));
+                    cJSON_AddItemToObject(root, part[2].c_str(), sen_arr);
+                }
+            }
+        } else {
+            cJSON_Delete(root);
+            return "error:paramcnt";
+        }
+        
+        char *json_str = cJSON_PrintUnformatted(root);
+        std::string result(json_str);
+        free(json_str);
+        cJSON_Delete(root);
+        return result;
+    }
+    
+    return "error:type";
+}
+
+// --- Маршрутизация HTTP-запросов ---
+HttpResponse BrokerController::parse_http_request(const std::string& path, const std::unordered_map<std::string, std::string>& params) {
+    update_time();
+    
+    HttpResponse response;
+    response.code = 404;
+    response.body = "Not found";
+
+    // Убираем ведущий слеш для split, если он есть
+    std::string clean_path = path;
+    if (!clean_path.empty() && clean_path[0] == '/') {
+        clean_path = clean_path.substr(1);
+    }
+    
+    std::vector<std::string> part = split(clean_path, '/');
+    int cnt = part.size();
+
+    // 1. Главная страница (или обработка параметров add)
+    if (cnt == 0 || clean_path.empty()) {
+        if (params.count("device") && params.count("sensor") && params.count("value")) {
+            // Запрос на добавление значения
+            insert_to_brok_list(params.at("device"), params.at("sensor"), params.at("value"));
+            broker_stat.insert(params.at("device"), params.at("sensor"), params.at("value"), brotime.get_curr_time());
+            
+            if (params.count("ajax")) {
+                response.code = 200;
+                response.body = "value added";
+            } else {
+                response.code = 303;
+                response.location = "/";
+            }
+        } else {
+            response.code = 200;
+            response.body = BrokerView::pageMain(brokList);
+        }
+    } 
+    // 2. Страница добавления нового датчика
+    else if (part[0] == "add") {
+        std::string device = params.count("device") ? params.at("device") : "";
+        response.code = 200;
+        response.body = BrokerView::pageAddSensor(device);
+    } 
+    // 3. Синхронизация времени
+    else if (part[0] == "synchronize") {
+        brotime.sync_time();
+        response.code = 303;
+        response.location = "/";
+    } 
+    // 4. Статические файлы (.css, .js, .ico, .jpg)
+    else if (ends_with(part[0], ".css") || ends_with(part[0], ".js") || 
+             ends_with(part[0], ".ico") || ends_with(part[0], ".jpg")) {
+        
+        std::ifstream file("/db/" + part[0], std::ios::binary);
+        if (file) {
+            std::ostringstream ss;
+            ss << file.rdbuf();
+            response.code = 200;
+            response.body = ss.str();
+            
+            if (ends_with(part[0], ".css")) response.content_type = "text/css";
+            else if (ends_with(part[0], ".js")) response.content_type = "text/javascript";
+            else if (ends_with(part[0], ".ico")) response.content_type = "image/x-icon";
+            else if (ends_with(part[0], ".jpg")) response.content_type = "image/jpeg";
+        } else {
+            response.code = 404;
+            response.body = "File not found";
+        }
+    } 
+    // 5. Страница устройства
+    else if (cnt == 1) {
+        if (brokList.count(part[0])) {
+            response.code = 200;
+            response.body = BrokerView::pageDevice(brokList, part[0]);
+        }
+    } 
+    // 6. Графики (дефолт: минуты)
+    else if (cnt == 2) {
+        if (brokList.count(part[0]) && brokList[part[0]].count(part[1])) {
+            time_t updated = brokList[part[0]][part[1]].updated;
+            response.code = 200;
+            response.body = BrokerView::pageChart(part[0], part[1], updated, "minutes");
+        }
+    } 
+    // 7. Действия с датчиком: Edit / Delete / Графики периодов
+    else if (cnt == 3) {
+        if (part[2] == "edit") {
+            if (!params.empty()) {
+                // Если есть параметры - сохраняем
+                // Для упрощения сериализуем map в строку (в стиле вашего Python кода var=val&var=val)
+                std::string paramStr = "";
+                for(auto const& [k, v] : params) { paramStr += k + "=" + v + "&"; }
+                if (!paramStr.empty()) paramStr.pop_back();
+
+                BrokerConf::insert2DB(part[0], part[1], paramStr);
+                BrokerConf::removeFromList(part[0], part[1]); 
+                response.code = 303;
+                response.location = "/" + part[0];
+            } else {
+                response.code = 200;
+                response.body = BrokerView::pageEditSensor(part[0], part[1]);
+            }
+        } 
+        else if (part[2] == "delete") {
+            if (brokList.count(part[0]) && brokList[part[0]].count(part[1])) {
+                brokList[part[0]].erase(part[1]);
+                if (brokList[part[0]].empty()) {
+                    brokList.erase(part[0]);
+                }
+                BrokerConf::deleteFromDB(part[0], part[1]);
+                response.code = 303;
+                response.location = "/";
+            }
+        } 
+        else if (BrokerStat::is_valid_period(part[2])) { // minutes, hours, days...
+            if (brokList.count(part[0]) && brokList[part[0]].count(part[1])) {
+                time_t updated = brokList[part[0]][part[1]].updated;
+                response.code = 200;
+                response.body = BrokerView::pageChart(part[0], part[1], updated, part[2]);
+            }
+        }
+    }
+    
+    return response;
+}

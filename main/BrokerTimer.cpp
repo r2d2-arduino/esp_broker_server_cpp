@@ -1,0 +1,283 @@
+#include "BrokerTimer.h"
+#include "BrokerConf.h" // Для констант вроде TIMEZONE и WIFI паролей
+#include "esp_log.h"
+#include "esp_sntp.h"
+#include "esp_http_client.h"
+#include "cJSON.h"
+#include <fstream>
+#include <sstream>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include <sys/stat.h>
+
+static const char *TAG = "BrokerTimer";
+
+BrokerTimer::BrokerTimer() {
+    load_time();
+    check_timer();
+}
+
+// ======== HTTP УТИЛИТЫ ========
+
+// Функция-обработчик для сбора ответа от esp_http_client
+esp_err_t _http_event_handler(esp_http_client_event_t *evt) {
+    if (evt->event_id == HTTP_EVENT_ON_DATA) {
+        std::string* response = (std::string*)evt->user_data;
+        response->append((char*)evt->data, evt->data_len);
+    }
+    return ESP_OK;
+}
+
+std::string BrokerTimer::http_get_request(const std::string& url) {
+    std::string response_buffer;
+    esp_http_client_config_t config = {};
+    config.url = url.c_str();
+    config.event_handler = _http_event_handler;
+    config.user_data = &response_buffer;
+
+    esp_http_client_handle_t client = esp_http_client_init(&config);
+    esp_err_t err = esp_http_client_perform(client);
+    
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "HTTP GET request failed: %s", esp_err_to_name(err));
+    }
+    esp_http_client_cleanup(client);
+    return response_buffer;
+}
+
+// ======== ВРЕМЯ И СИНХРОНИЗАЦИЯ ========
+
+time_t BrokerTimer::save_time() {
+    time_t now;
+    time(&now);
+    struct tm timeinfo;
+    localtime_r(&now, &timeinfo);
+    
+    // Если год > 2020, время актуально
+    if (timeinfo.tm_year + 1900 > 2020) {
+        std::ofstream file("/db/timer.tmp");
+        if (file.is_open()) {
+            file << now;
+            file.close();
+            rename("/db/timer.tmp", "/db/timer");
+            ESP_LOGD(TAG, "Save time: %ld", now);
+        } else {
+            ESP_LOGE(TAG, "Error saving time");
+        }
+        return now;
+    }
+    return 0;
+}
+
+time_t BrokerTimer::load_time() {
+    time_t itime = 0;
+    std::ifstream file("/db/timer");
+    if (file.is_open()) {
+        file >> itime;
+        file.close();
+    }
+    
+    if (itime > 0) {
+        // Установка системного времени из файла при старте
+        struct timeval tv = { .tv_sec = itime, .tv_usec = 0 };
+        settimeofday(&tv, NULL);
+        ESP_LOGD(TAG, "Load time: %ld", itime);
+    }
+    return itime;
+}
+
+bool BrokerTimer::sync_time() {
+    ESP_LOGD(TAG, "Sync time");
+    
+    // Установка часового пояса (устанавливаем системную переменную TZ)
+    // Например, для Киева/Восточной Европы: "EET-2EEST,M3.5.0/3,M10.5.0/4"
+    // Но так как у вас TIMEZONE = 2, можно задать статический оффсет.
+    char tz_str[32];
+    snprintf(tz_str, sizeof(tz_str), "UTC-%d", TIMEZONE); // UTC-2 означает сдвиг +2 
+    setenv("TZ", tz_str, 1);
+    tzset();
+
+    esp_sntp_setoperatingmode(SNTP_OPMODE_POLL);
+    esp_sntp_setservername(0, TIME_HOST); // "2.europe.pool.ntp.org"
+    esp_sntp_init();
+
+    // Ждем получения времени
+    int retry = 0;
+    const int retry_count = 10;
+    while (esp_sntp_get_sync_status() == SNTP_SYNC_STATUS_RESET && ++retry < retry_count) {
+        ESP_LOGI(TAG, "Waiting for system time to be set... (%d/%d)", retry, retry_count);
+        vTaskDelay(2000 / portTICK_PERIOD_MS); // Блокирующая задержка FreeRTOS 2 сек
+    }
+
+    time_t now;
+    time(&now);
+    struct tm timeinfo;
+    localtime_r(&now, &timeinfo);
+    
+    if (timeinfo.tm_year + 1900 > 2020) {
+        time_actualed = true;
+        ESP_LOGI(TAG, "Time synchronized");
+        return true;
+    } else {
+        ESP_LOGE(TAG, "Error syncing time");
+        load_time();
+        return false;
+    }
+}
+
+// ======== ВОСХОД И ЗАКАТ ========
+
+void BrokerTimer::save_sunrise() {
+    std::ofstream file("/db/sunrize");
+    if (file.is_open()) {
+        file << sunrise << "\n" << sunset << "\n";
+        file.close();
+    } else {
+        ESP_LOGE(TAG, "Error saving sunrize");
+    }
+}
+
+void BrokerTimer::load_sunrise() {
+    std::ifstream file("/db/sunrize");
+    if (file.is_open()) {
+        std::getline(file, sunrise);
+        std::getline(file, sunset);
+        file.close();
+    } else {
+        ESP_LOGE(TAG, "Error loading sunrize");
+    }
+}
+
+bool BrokerTimer::sync_sunrise() {
+    ESP_LOGD(TAG, "Sync sunrise");
+    std::string url = "https://api.sunrise-sunset.org/json?lat=50.4500336&lng=30.5241361&formatted=0";
+    std::string json_response = http_get_request(url);
+    
+    if (json_response.empty()) {
+        ESP_LOGE(TAG, "Sunrise API request failed");
+        return false;
+    }
+
+    cJSON *root = cJSON_Parse(json_response.c_str());
+    if (root == NULL) return false;
+    
+    cJSON *results = cJSON_GetObjectItem(root, "results");
+    if (results) {
+        cJSON *sunrise_json = cJSON_GetObjectItem(results, "sunrise");
+        cJSON *sunset_json = cJSON_GetObjectItem(results, "sunset");
+        
+        if (sunrise_json && sunset_json) {
+            // Парсинг 2026-11-12T06:00:00+00:00
+            std::string sun_str = sunrise_json->valuestring;
+            std::string set_str = sunset_json->valuestring;
+            
+            // Находим позицию "T", прибавляем TIMEZONE и форматируем
+            size_t t_pos = sun_str.find('T');
+            if (t_pos != std::string::npos) {
+                int hour = std::stoi(sun_str.substr(t_pos + 1, 2));
+                hour = (hour + TIMEZONE) % 24;
+                char buf[16];
+                snprintf(buf, sizeof(buf), "%02d:%s", hour, sun_str.substr(t_pos + 4, 2).c_str());
+                sunrise = buf;
+            }
+            
+            t_pos = set_str.find('T');
+            if (t_pos != std::string::npos) {
+                int hour = std::stoi(set_str.substr(t_pos + 1, 2));
+                hour = (hour + TIMEZONE) % 24;
+                char buf[16];
+                snprintf(buf, sizeof(buf), "%02d:%s", hour, set_str.substr(t_pos + 4, 2).c_str());
+                sunset = buf;
+            }
+            
+            save_sunrise();
+            sunrise_actualed = true;
+            ESP_LOGD(TAG, "Sunrise: %s, Sunset: %s", sunrise.c_str(), sunset.c_str());
+        }
+    }
+    
+    cJSON_Delete(root);
+    return true;
+}
+
+// ======== УТИЛИТЫ ВРЕМЕНИ ========
+
+time_t BrokerTimer::get_time_tz() const {
+    time_t now;
+    time(&now);
+    return now; // Так как мы настроили системную переменную TZ, time_t уже идет в правильной зоне.
+}
+
+struct tm BrokerTimer::get_curr_time() const {
+    time_t now = get_time_tz();
+    struct tm timeinfo;
+    localtime_r(&now, &timeinfo);
+    return timeinfo;
+}
+
+struct tm BrokerTimer::get_time_from_int(time_t value) const {
+    struct tm timeinfo;
+    localtime_r(&value, &timeinfo);
+    return timeinfo;
+}
+
+void BrokerTimer::launch_wifi() {
+    // В C++ под ESP-IDF Wi-Fi настраивается в BrokerServer.
+    // Если Wi-Fi включен и получен IP, BrokerServer должен переключать флаг wifi_actualed.
+    // Оставляем пустым, пока не перейдем к сетевой части.
+}
+
+void BrokerTimer::launch_wifi_2() {
+    // Аналогично
+}
+
+// ======== ПЛАНИРОВЩИК (EVENT SCHEDULER) ========
+
+void BrokerTimer::check_timer() {
+    struct tm curr_time = get_curr_time();
+    int day = curr_time.tm_mday;
+    int hour = curr_time.tm_hour;
+    int minute = curr_time.tm_min;
+
+    if (prev_day != day) {
+        prev_day = day;
+        every_day();
+    }
+    
+    if (prev_hour != hour) {
+        prev_hour = hour;
+        every_hour();
+    }
+    
+    if (prev_minute != minute) {
+        if (minute % 10 == 1 || prev_minute == 60) {
+            every_10_minute();
+        }
+        prev_minute = minute;
+        every_minute();
+    }
+}
+
+bool BrokerTimer::every_day() {
+    ESP_LOGD(TAG, "* Every Day");
+    return true;
+}
+
+bool BrokerTimer::every_hour() {
+    ESP_LOGD(TAG, "* Every Hour");
+    return true;
+}
+
+bool BrokerTimer::every_10_minute() {
+    ESP_LOGD(TAG, "* Every 10 Minutes");
+    if (!wifi_actualed) {
+        launch_wifi();
+    }
+    return true;
+}
+
+bool BrokerTimer::every_minute() {
+    ESP_LOGD(TAG, "* Every Minute");
+    save_time();
+    return true;
+}
