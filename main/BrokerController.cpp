@@ -3,6 +3,7 @@
 #include "BrokerStat.h"  // Создадим позже
 #include "BrokerConf.h"  // Создадим позже
 #include "BrokerView.h"  // Создадим позже
+#include "BrokerMigration.h"
 
 #include <iostream>
 #include <sstream>
@@ -14,6 +15,7 @@
 BrokerController::BrokerController(BrokerTimer& timer, BrokerStat& stat) 
     : brotime(timer), broker_stat(stat) 
 {
+    BrokerMigration::run("/migration", "/db");
     check_dirs();
     conf_to_brok_list_migrate();
 }
@@ -54,10 +56,12 @@ void BrokerController::check_dirs() {
 
 void BrokerController::conf_to_brok_list_migrate() {
     DIR *dir;
-    struct dirent *ent;
+    struct dirent *entry;
     if ((dir = opendir("/db")) != NULL) {
-        while ((ent = readdir(dir)) != NULL) {
-            std::string fname = ent->d_name;
+        while ((entry = readdir(dir)) != NULL) {
+            if (entry->d_type != DT_REG) continue;
+
+            std::string fname = entry->d_name;
             if (ends_with(fname, ".conf")) {
                 std::vector<std::string> part = split(fname, '.');
                 if (part.size() >= 2) {

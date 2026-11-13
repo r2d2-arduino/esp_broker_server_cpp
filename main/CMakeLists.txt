@@ -7,6 +7,7 @@ idf_component_register(
         "BrokerServer.cpp"
         "BrokerConf.cpp"
         "BrokerView.cpp"
+        "BrokerMigration.cpp"
     INCLUDE_DIRS
         "."      
     REQUIRES
@@ -18,6 +19,8 @@ idf_component_register(
         esp_http_client
         json
         spiffs
+        joltwallet__littlefs
 )
 
-spiffs_create_partition_image(web ../spiffs_web FLASH_IN_PROJECT)
+spiffs_create_partition_image(web ../web FLASH_IN_PROJECT)
+spiffs_create_partition_image(migration ../migration FLASH_IN_PROJECT)

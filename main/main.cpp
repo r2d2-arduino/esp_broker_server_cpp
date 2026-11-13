@@ -3,6 +3,7 @@
 #include "nvs_flash.h"
 #include "esp_spiffs.h"
 #include "esp_log.h"
+#include "esp_littlefs.h"
 
 #include "BrokerTimer.h"
 #include "BrokerStat.h"
@@ -20,30 +21,27 @@ static void init_nvs() {
     ESP_ERROR_CHECK(ret);
 }
 
-static void init_filesystem() {
-    // Монтируем раздел /db
-    esp_vfs_spiffs_conf_t db_conf = {
-        .base_path = "/db",
-        .partition_label = "db",
-        .max_files = 10,
-        .format_if_mount_failed = true
-    };
-    esp_err_t ret = esp_vfs_spiffs_register(&db_conf);
+static void mount_littlefs(const char* base_path, const char* partition_label) {
+    esp_vfs_littlefs_conf_t conf = {};
+    conf.base_path = base_path;
+    conf.partition_label = partition_label;
+    conf.format_if_mount_failed = true;
+    conf.dont_mount = false;
+
+    esp_err_t ret = esp_vfs_littlefs_register(&conf);
     if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to mount /db (%s)", esp_err_to_name(ret));
+        ESP_LOGE("FS", "Failed to mount LittleFS (%s): %s", partition_label, esp_err_to_name(ret));
+        return;
     }
 
-    // Монтируем раздел /backup
-    esp_vfs_spiffs_conf_t backup_conf = {
-        .base_path = "/backup",
-        .partition_label = "backup",
-        .max_files = 5,
-        .format_if_mount_failed = true
-    };
-    ret = esp_vfs_spiffs_register(&backup_conf);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to mount /backup (%s)", esp_err_to_name(ret));
-    }
+    size_t total = 0, used = 0;
+    esp_littlefs_info(partition_label, &total, &used);
+    ESP_LOGI("FS", "LittleFS %s mounted: %d / %d bytes used", base_path, (int)used, (int)total);
+}
+
+static void init_filesystem() {
+    mount_littlefs("/db", "db");
+    mount_littlefs("/backup", "backup");
 
     // Монтируем раздел /web
     esp_vfs_spiffs_conf_t web_conf = {
@@ -52,9 +50,21 @@ static void init_filesystem() {
         .max_files = 5,
         .format_if_mount_failed = false
     };
-    ret = esp_vfs_spiffs_register(&web_conf);
+    esp_err_t ret = esp_vfs_spiffs_register(&web_conf);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to mount /web (%s)", esp_err_to_name(ret));
+    }
+
+    // Монтируем раздел /migration
+    esp_vfs_spiffs_conf_t mig_conf = {
+        .base_path = "/migration",
+        .partition_label = "migration",
+        .max_files = 25,
+        .format_if_mount_failed = true
+    };
+    esp_err_t mig_ret = esp_vfs_spiffs_register(&mig_conf);
+    if (mig_ret != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to mount /migration (%s)", esp_err_to_name(mig_ret));
     }
 }
 

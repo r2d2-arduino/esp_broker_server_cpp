@@ -16,7 +16,7 @@
 
 static const char* TAG = "BrokerServer";
 static int sta_boot_retries = 0;
-constexpr int MAX_STA_BOOT_RETRIES = 2;
+constexpr int MAX_STA_BOOT_RETRIES = 3;
 
 // Структура для передачи параметров в задачу клиента FreeRTOS
 struct ClientTaskContext {
