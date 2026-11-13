@@ -16,6 +16,7 @@ static const char *TAG = "BrokerTimer";
 std::atomic<bool> BrokerTimer::wifi_actualed{false};
 
 BrokerTimer::BrokerTimer() {
+    apply_timezone();
     load_time();
     check_timer();
 }
@@ -113,10 +114,7 @@ bool BrokerTimer::sync_time() {
             return;
         }
 
-        char tz_str[32];
-        snprintf(tz_str, sizeof(tz_str), "UTC-%d", TIMEZONE);
-        setenv("TZ", tz_str, 1);
-        tzset();
+        self->apply_timezone();
 
         if (esp_sntp_enabled()) {
             esp_sntp_stop();
@@ -311,4 +309,23 @@ bool BrokerTimer::every_minute() {
     ESP_LOGD(TAG, "* Every Minute");
     save_time();
     return true;
+}
+
+void BrokerTimer::apply_timezone() {
+    char tz_str[64];
+    int std_tz = TIMEZONE;
+
+#if defined(DST_OFFSET) && (DST_OFFSET != 0)
+    int dst_tz = TIMEZONE + DST_OFFSET;
+    // В формате POSIX знак инвертирован: UTC-2 означает UTC+2.
+    // M3.5.0/3  — последнее воскресенье марта в 03:00 (перевод на летнее время)
+    // M10.5.0/4 — последнее воскресенье октября в 04:00 (возврат на зимнее время)
+    snprintf(tz_str, sizeof(tz_str), "UTC%+dUTC%+d,M3.5.0/3,M10.5.0/4", -std_tz, -dst_tz);
+#else
+    snprintf(tz_str, sizeof(tz_str), "UTC%+d", -std_tz);
+#endif
+
+    setenv("TZ", tz_str, 1);
+    tzset();
+    ESP_LOGI(TAG, "Timezone configured: %s", tz_str);
 }

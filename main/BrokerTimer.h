@@ -19,6 +19,7 @@ private:
     std::string sunrise = "";
     std::string sunset = "";
 
+    void apply_timezone();
     std::string http_get_request(const std::string& url);
 
 public:

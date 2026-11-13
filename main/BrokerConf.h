@@ -39,6 +39,7 @@ constexpr int         SOCKET_MAX_CLIENTS = 16;
 
 constexpr const char* TIME_HOST          = "2.europe.pool.ntp.org";
 constexpr int         TIMEZONE           = 2;
+constexpr int         DST_OFFSET         = 1;
 
 // ======== НАСТРОЙКИ ДАТЧИКА (аналог DEFAULT_PARAMS) ========
 
