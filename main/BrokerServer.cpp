@@ -324,13 +324,16 @@ void BrokerServer::handle_client(int client_sock, const std::string& client_ip) 
                     headers += "Content-Encoding: gzip\r\n";
                 }
 
-                if (resp.content_type == "text/html") {
+                if (resp.content_type == "text/html" || !resp.filename.empty()) {
                     headers += "Cache-Control: no-cache\r\n";
                 } else {
                     headers += "Cache-Control: max-age=31536000, immutable\r\n";
                 }
 
-                if (resp.content_type == "image/x-icon") {
+                if (!resp.filename.empty()) {
+                    headers += "Content-Type: " + resp.content_type + "\r\n";
+                    headers += "Content-Disposition: attachment; filename=\"" + resp.filename + "\"\r\n";
+                } else if (resp.content_type == "image/x-icon") {
                     headers += "Content-Type: " + resp.content_type + "\r\n";
                 } else {
                     headers += "Content-Type: " + resp.content_type + "; charset=utf-8\r\n";

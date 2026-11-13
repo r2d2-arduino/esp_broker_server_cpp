@@ -219,6 +219,17 @@ HttpResponse BrokerController::parse_http_request(const std::string& path, const
 <p>Redirecting in 4 seconds. <a href="/">Go back now</a></p>
 </body></html>)";
     }
+    else if (part[0] == "export") {
+        std::string tar_data = BrokerMigration::export_to_tar("/db");
+        if (tar_data.empty()) {
+            response.code = 500;
+        } else {
+            response.code = 200;
+            response.content_type = "application/x-tar";
+            response.filename = "broker_backup.tar";
+            response.body = std::move(tar_data);
+        }
+    }
     // 4. Статические файлы (.css, .js, .ico, .jpg)
     else if (ends_with(part[0], ".css") || ends_with(part[0], ".js") || 
              ends_with(part[0], ".ico") || ends_with(part[0], ".jpg")) {

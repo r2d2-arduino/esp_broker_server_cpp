@@ -55,7 +55,7 @@ std::string BrokerView::pageMain(const DeviceMap& brokList) {
 <link rel="stylesheet" type="text/css" href="/style.css" />
 <script src="/main.js"></script>
 </head><body>
-<h1>ESP-BROKER<a class="btn add" href="/add">+</a></h1>
+<h1>ESP-BROKER<a class="btn add" href="/add">+</a><a href="/export" class="export" title="Backup DB">⇩</a></h1>
 <table><tr><th>Device</th><th>Sensor</th><th>Value</th><th>Time</th></tr>)";
 
     for (const auto& [device, sensors] : brokList) {

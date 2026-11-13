@@ -26,6 +26,7 @@ struct HttpResponse {
     std::string body;
     std::string content_type = "text/html"; 
     std::string location = ""; // Для редиректов (HTTP 303)
+    std::string filename;
 };
 
 class BrokerController {
