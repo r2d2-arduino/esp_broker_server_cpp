@@ -4,9 +4,25 @@
 #include <unordered_map>
 
 // ======== СИСТЕМНЫЕ КОНСТАНТЫ (аналог config.py) ========
+#if __has_include("Config.h")
+    #include "Config.h"
+#endif
 
-constexpr const char* SSID               = "Arthur";
-constexpr const char* PASSWORD           = "Absoluter9";
+#ifndef SSID
+    #define SSID "WIFI_NAME"
+#endif
+
+#ifndef PASSWORD
+    #define PASSWORD "WIFI_PASSWORD"
+#endif
+
+#ifndef AP_SSID
+    #define AP_SSID "ESP-NET"
+#endif
+
+#ifndef AP_PASSWORD
+    #define AP_PASSWORD "12345678"
+#endif
 
 // Раскомментируйте для статического IP клиента (аналог WIFI_ADDR в config.py)
 #define USE_STATIC_WIFI_IP
@@ -14,8 +30,7 @@ constexpr const char* WIFI_STATIC_IP     = "192.168.0.120";
 constexpr const char* WIFI_STATIC_MASK   = "255.255.255.0";
 constexpr const char* WIFI_STATIC_GW     = "192.168.0.1";
 
-constexpr const char* AP_SSID            = "ESP-TEST";
-constexpr const char* AP_PASSWORD        = "absolut1";
+
 constexpr int         AP_MAX_CLIENTS     = 10;
 constexpr int         AP_CHANNEL         = 10;
 
