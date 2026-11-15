@@ -12,8 +12,8 @@ private:
     int prev_minute = 60;
 
     static std::atomic<bool> wifi_actualed;
-    bool time_actualed = false;
-    bool sunrise_actualed = false;
+    std::atomic<bool> time_actualed{false};
+    std::atomic<bool> sunrise_actualed{false};
     std::atomic<bool> is_syncing{false};
 
     std::string sunrise = "";
@@ -30,12 +30,16 @@ public:
 
     time_t save_time();
     time_t load_time();
-    bool sync_time();
+    bool sync_time(); // Фоновая задача: SNTP + восход/закат
 
     void save_sunrise();
     void load_sunrise();
     bool sync_sunrise();
 
+    std::string get_sunrise() const { return sunrise; }
+    std::string get_sunset() const { return sunset; }
+
+    void on_wifi_connected();
     void launch_wifi();
 
     time_t get_time_tz() const;

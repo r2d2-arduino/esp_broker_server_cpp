@@ -62,6 +62,8 @@ public:
     
     void after_action();
 
+    void on_wifi_connected();
+
     // Маршрутизатор для MQTT-подобных запросов (возвращает JSON-строку или статус)
     std::string parse_broker_request(const std::string& path);
 

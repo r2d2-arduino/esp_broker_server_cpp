@@ -27,6 +27,10 @@ void BrokerController::after_action() {
     brotime.check_timer();
 }
 
+void BrokerController::on_wifi_connected() {
+    brotime.on_wifi_connected();
+}
+
 bool BrokerController::copy_file(const std::string& src_path, const std::string& dst_path) {
     std::ifstream src(src_path, std::ios::binary);
     if (!src.is_open()) return false;
@@ -152,7 +156,10 @@ void BrokerController::update_time() {
     // tm_mon начинается с 0, tm_year с 1900
     snprintf(strftime_buf, sizeof(strftime_buf), "%02d.%02d.%04d", 
              timeinfo.tm_mday, timeinfo.tm_mon + 1, timeinfo.tm_year + 1900);
-             
+    
+    if (!brotime.get_sunrise().empty()) insert_to_brok_list("broker", "sunrise", brotime.get_sunrise());
+    if (!brotime.get_sunset().empty())  insert_to_brok_list("broker", "sunset", brotime.get_sunset());         
+    
     insert_to_brok_list("broker", "date", std::string(strftime_buf));
 }
 

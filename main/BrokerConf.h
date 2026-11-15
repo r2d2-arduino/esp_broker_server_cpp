@@ -41,6 +41,9 @@ constexpr const char* TIME_HOST          = "2.europe.pool.ntp.org";
 constexpr int         TIMEZONE           = 2;
 constexpr int         DST_OFFSET         = 1;
 
+constexpr const char* SUNRISE_LAT        = "50.4500336";
+constexpr const char* SUNRISE_LNG        = "30.5241361";
+
 // ======== НАСТРОЙКИ ДАТЧИКА (аналог DEFAULT_PARAMS) ========
 
 struct SensorParams {
