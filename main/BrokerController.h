@@ -43,6 +43,9 @@ private:
     void conf_to_brok_list_migrate();
     void update_time();
 
+    bool copy_file(const std::string& src_path, const std::string& dst_path);
+    void sync_and_restore_backups();
+
 public:
     // Конструктор получает ссылки на таймер и статистику
     BrokerController(BrokerTimer& timer, BrokerStat& stat);

@@ -43,6 +43,14 @@ private:
 
     std::string check_value(const std::string& v);
 
+    bool load_stat_file(const std::string& file_path,
+                        std::vector<std::string>& updated,
+                        std::vector<std::string>& minutes,
+                        std::vector<std::string>& hours,
+                        std::vector<std::string>& days,
+                        std::vector<std::string>& weeks,
+                        std::vector<std::string>& months);
+
 public:
     BrokerStat();
 

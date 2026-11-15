@@ -63,6 +63,15 @@ void BrokerConf::insert2DB(const std::string& device, const std::string& sensor,
     } else {
         ESP_LOGE(TAG, "Failed to write config: %s", fname.c_str());
     }
+
+    std::string backup_fname = "/backup/" + device + "." + sensor + ".conf";
+    std::ofstream backup_file(backup_fname);
+    if (backup_file.is_open()) {
+        backup_file << params_str;
+        backup_file.close();
+    } else {
+        ESP_LOGE(TAG, "Failed to write config backup: %s", backup_fname.c_str());
+    }
 }
 
 void BrokerConf::deleteFromDB(const std::string& device, const std::string& sensor) {
@@ -70,26 +79,54 @@ void BrokerConf::deleteFromDB(const std::string& device, const std::string& sens
     if (std::remove(fname.c_str()) != 0) {
         ESP_LOGW(TAG, "No conf found to delete: %s", fname.c_str());
     }
+
+    // Удаляем и бэкап, чтобы удалённый датчик не восстановился после перезагрузки
+    std::string backup_fname = "/backup/" + device + "." + sensor + ".conf";
+    std::remove(backup_fname.c_str());
 }
 
 SensorParams BrokerConf::getFromDB(const std::string& device, const std::string& sensor) {
     SensorParams params;
-    params.name = sensor; // Значение по умолчанию, если файл отсутствует или поле name пустое
+    params.name = sensor;
 
     std::string fname = "/db/" + device + "." + sensor + ".conf";
+    std::string backup_fname = "/backup/" + device + "." + sensor + ".conf";
+    std::string data_str;
+
     std::ifstream file(fname);
-    if (!file.is_open()) {
-        return params;
+    if (file.is_open()) {
+        std::ostringstream ss;
+        ss << file.rdbuf();
+        data_str = ss.str();
+        file.close();
     }
 
-    std::ostringstream ss;
-    ss << file.rdbuf();
-    file.close();
+    // Если в /db файла нет или он пуст — пробуем восстановить из /backup
+    if (data_str.empty()) {
+        std::ifstream backup_file(backup_fname);
+        if (backup_file.is_open()) {
+            std::ostringstream ss;
+            ss << backup_file.rdbuf();
+            data_str = ss.str();
+            backup_file.close();
 
-    std::string data_str = ss.str();
+            if (!data_str.empty()) {
+                ESP_LOGW(TAG, "Restoring config from backup: %s", backup_fname.c_str());
+                std::ofstream restore_file(fname);
+                if (restore_file.is_open()) {
+                    restore_file << data_str;
+                    restore_file.close();
+                }
+            }
+        }
+    }
+
+    if (data_str.empty()) {
+        return params; // Бэкапа нет — оставляем значения по умолчанию
+    }
+
     std::istringstream stream(data_str);
     std::string pair;
-
     while (std::getline(stream, pair, '&')) {
         size_t eq_pos = pair.find('=');
         if (eq_pos != std::string::npos) {

@@ -6,6 +6,7 @@
 #include "BrokerMigration.h"
 #include "BrokerLog.h"
 
+#include "esp_log.h"
 #include <iostream>
 #include <sstream>
 #include <fstream>
@@ -18,11 +19,77 @@ BrokerController::BrokerController(BrokerTimer& timer, BrokerStat& stat)
 {
     BrokerMigration::run("/migration", "/db");
     check_dirs();
+    sync_and_restore_backups();
     conf_to_brok_list_migrate();
 }
 
 void BrokerController::after_action() {
     brotime.check_timer();
+}
+
+bool BrokerController::copy_file(const std::string& src_path, const std::string& dst_path) {
+    std::ifstream src(src_path, std::ios::binary);
+    if (!src.is_open()) return false;
+
+    std::ofstream dst(dst_path, std::ios::binary);
+    if (!dst.is_open()) return false;
+
+    dst << src.rdbuf();
+    bool ok = !src.bad() && !dst.bad();
+    src.close();
+    dst.close();
+
+    if (!ok) {
+        std::remove(dst_path.c_str());
+    }
+    return ok;
+}
+
+void BrokerController::sync_and_restore_backups() {
+    DIR *dir;
+    struct dirent *entry;
+
+    // 1. Восстановление в /db из /backup, если в /db файл отсутствует или пуст
+    if ((dir = opendir("/backup")) != NULL) {
+        while ((entry = readdir(dir)) != NULL) {
+            if (entry->d_type != DT_REG || entry->d_name[0] == '.') continue;
+
+            std::string fname = entry->d_name;
+            if (!ends_with(fname, ".conf") && !ends_with(fname, ".stat")) continue;
+
+            std::string db_path = "/db/" + fname;
+            std::string bk_path = "/backup/" + fname;
+
+            struct stat st = {0};
+            if (stat(db_path.c_str(), &st) != 0 || st.st_size == 0) {
+                if (copy_file(bk_path, db_path)) {
+                    ESP_LOGW("BrokerController", "Restored %s from /backup", fname.c_str());
+                }
+            }
+        }
+        closedir(dir);
+    }
+
+    // 2. Дублирование в /backup из /db, если бэкапа ещё нет (например, после /migration)
+    if ((dir = opendir("/db")) != NULL) {
+        while ((entry = readdir(dir)) != NULL) {
+            if (entry->d_type != DT_REG || entry->d_name[0] == '.') continue;
+
+            std::string fname = entry->d_name;
+            if (!ends_with(fname, ".conf") && !ends_with(fname, ".stat")) continue;
+
+            std::string db_path = "/db/" + fname;
+            std::string bk_path = "/backup/" + fname;
+
+            struct stat st = {0};
+            if (stat(bk_path.c_str(), &st) != 0 || st.st_size == 0) {
+                if (copy_file(db_path, bk_path)) {
+                    ESP_LOGI("BrokerController", "Created backup for %s", fname.c_str());
+                }
+            }
+        }
+        closedir(dir);
+    }
 }
 
 // --- Вспомогательные функции для работы со строками ---

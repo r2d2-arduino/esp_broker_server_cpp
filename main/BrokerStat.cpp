@@ -4,6 +4,7 @@
 #include <sstream>
 #include <iomanip>
 #include <cmath>
+#include <sys/stat.h>
 
 static const char *TAG = "BrokerStat";
 
@@ -134,28 +135,69 @@ void BrokerStat::make_backup(const std::string& path, const std::string& data) {
 
 // --- Основная логика ---
 
+bool BrokerStat::load_stat_file(const std::string& file_path,
+                                std::vector<std::string>& updated,
+                                std::vector<std::string>& minutes,
+                                std::vector<std::string>& hours,
+                                std::vector<std::string>& days,
+                                std::vector<std::string>& weeks,
+                                std::vector<std::string>& months) {
+    std::ifstream file(file_path);
+    if (!file.is_open()) return false;
+
+    std::string line;
+    std::vector<std::string> rows;
+    while (std::getline(file, line)) {
+        rows.push_back(line);
+    }
+    file.close();
+
+    if (rows.size() < 6) return false;
+
+    updated = split(rows[0], ';');
+    minutes = split(rows[1], ';');
+    hours   = split(rows[2], ';');
+    days    = split(rows[3], ';');
+    weeks   = split(rows[4], ';');
+    months  = split(rows[5], ';');
+
+    return updated.size() >= 6 && !minutes.empty() && !hours.empty() &&
+           !days.empty() && !weeks.empty() && !months.empty();
+}
+
 std::vector<std::string> BrokerStat::find(const std::string& device, const std::string& sensor, const std::string& period) {
-    std::string path = "/db/" + device + "." + sensor + ".stat";
-    std::ifstream file(path);
-    std::string dataStr = "";
-    
-    if (file.is_open() && periods.count(period)) {
-        int target_line = periods[period];
+    if (!periods.count(period)) return {};
+
+    std::string paths[2] = {
+        "/db/" + device + "." + sensor + ".stat",
+        "/backup/" + device + "." + sensor + ".stat"
+    };
+
+    int target_line = periods[period];
+    for (const auto& path : paths) {
+        std::ifstream file(path);
+        if (!file.is_open()) continue;
+
+        std::string dataStr;
         for (int i = 0; i <= target_line; ++i) {
-            std::getline(file, dataStr);
+            if (!std::getline(file, dataStr)) {
+                dataStr.clear();
+                break;
+            }
         }
         file.close();
+
         if (!dataStr.empty()) {
             return split(dataStr, ';');
         }
     }
+
     return get_default_data(period);
 }
 
 bool BrokerStat::insert(const std::string& device, const std::string& sensor, const std::string& value, const struct tm& currTime) {
     if (check_value(value) == "str") return false;
 
-    // В C++ struct tm: год - 1900, месяц 0..11, yday 0..365
     int year = currTime.tm_year + 1900;
     int month = currTime.tm_mon + 1;
     int day = currTime.tm_mday;
@@ -169,33 +211,19 @@ bool BrokerStat::insert(const std::string& device, const std::string& sensor, co
     std::string backup = "/backup/" + device + "." + sensor + ".stat";
 
     std::vector<std::string> updated, minutes, hours, days, weeks, months;
-    std::ifstream file(path);
 
-    if (file.is_open()) {
-        std::string line;
-        std::vector<std::string> rows;
-        while (std::getline(file, line)) { rows.push_back(line); }
-        file.close();
-
-        if (rows.size() >= 6) {
-            updated = split(rows[0], ';');
-            minutes = split(rows[1], ';');
-            hours = split(rows[2], ';');
-            days = split(rows[3], ';');
-            weeks = split(rows[4], ';');
-            months = split(rows[5], ';');
+    if (!load_stat_file(path, updated, minutes, hours, days, weeks, months)) {
+        if (load_stat_file(backup, updated, minutes, hours, days, weeks, months)) {
+            ESP_LOGW(TAG, "Restored stat from backup: %s", backup.c_str());
         } else {
-            goto CREATE_NEW;
+            ESP_LOGI(TAG, "No stat or backup found, creating new: %s", path.c_str());
+            updated = {std::to_string(year), std::to_string(month), std::to_string(day), std::to_string(hour), std::to_string(minute), std::to_string(week)};
+            minutes = get_default_data("minutes");
+            hours = get_default_data("hours");
+            days = get_default_data("days");
+            weeks = get_default_data("weeks");
+            months = get_default_data("months");
         }
-    } else {
-CREATE_NEW:
-        ESP_LOGI(TAG, "No file, creating new");
-        updated = {std::to_string(year), std::to_string(month), std::to_string(day), std::to_string(hour), std::to_string(minute), std::to_string(week)};
-        minutes = get_default_data("minutes");
-        hours = get_default_data("hours");
-        days = get_default_data("days");
-        weeks = get_default_data("weeks");
-        months = get_default_data("months");
     }
 
     // Безопасное обновление индексов
@@ -205,7 +233,7 @@ CREATE_NEW:
     if (week < weeks.size()) weeks[week] = avg_value(weeks[week], value);
     if (month < months.size()) months[month] = avg_value(months[month], value);
 
-    // Логика перерасчета при переходе (New minute, hour, day...)
+    // Перерасчет при смене минуты
     int oldMinute = std::stoi(updated[4]);
     if (minute != oldMinute) {
         if (minute > oldMinute) {
@@ -216,6 +244,7 @@ CREATE_NEW:
         }
     }
 
+    // Перерасчет при смене часа
     int oldHour = std::stoi(updated[3]);
     if (hour != oldHour) {
         float minSum = 0; int minCnt = 60;
@@ -231,8 +260,10 @@ CREATE_NEW:
         }
     }
 
+    // Перерасчет при смене дня
     int oldDay = std::stoi(updated[2]);
-    if (day != oldDay) {
+    bool is_new_day = (day != oldDay);
+    if (is_new_day) {
         float hourSum = 0; int hourCnt = 24;
         for (const auto& hr : hours) {
             if (hr == "-") hourCnt--; else hourSum += std::stof(hr);
@@ -244,27 +275,25 @@ CREATE_NEW:
         } else if (p_day < days.size()) {
             days[p_day] = "-";
         }
-        
-        // Backup раз в день
-        std::string full_data = join(updated, ";") + "\n" + join(minutes, ";") + "\n" + 
-                                join(hours, ";") + "\n" + join(days, ";") + "\n" + 
-                                join(weeks, ";") + "\n" + join(months, ";") + "\n";
-        make_backup(backup, full_data);
     }
-    
-    // Аналогично для New Week и New Month...
-    // (Код усреднения для недель и месяцев идентичен вашему Python коду)
 
     updated = {std::to_string(year), std::to_string(month), std::to_string(day), std::to_string(hour), std::to_string(minute), std::to_string(week)};
 
-    // Запись в файл
+    std::string full_data = join(updated, ";") + "\n" + join(minutes, ";") + "\n" +
+                            join(hours, ";") + "\n" + join(days, ";") + "\n" +
+                            join(weeks, ";") + "\n" + join(months, ";") + "\n";
+
     std::ofstream out(path);
     if (out.is_open()) {
-        out << join(updated, ";") << "\n" << join(minutes, ";") << "\n" 
-            << join(hours, ";") << "\n" << join(days, ";") << "\n" 
-            << join(weeks, ";") << "\n" << join(months, ";") << "\n";
+        out << full_data;
     }
-    
+
+    // Бэкап раз в день, а также при первом создании файла (если бэкапа ещё нет)
+    struct stat st = {0};
+    if (is_new_day || stat(backup.c_str(), &st) != 0) {
+        make_backup(backup, full_data);
+    }
+
     return true;
 }
 
