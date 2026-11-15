@@ -8,6 +8,7 @@ idf_component_register(
         "BrokerConf.cpp"
         "BrokerView.cpp"
         "BrokerMigration.cpp"
+        "BrokerLog.cpp"
     INCLUDE_DIRS
         "."      
     REQUIRES

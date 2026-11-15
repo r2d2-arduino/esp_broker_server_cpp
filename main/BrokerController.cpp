@@ -4,6 +4,7 @@
 #include "BrokerConf.h"  // Создадим позже
 #include "BrokerView.h"  // Создадим позже
 #include "BrokerMigration.h"
+#include "BrokerLog.h"
 
 #include <iostream>
 #include <sstream>
@@ -229,6 +230,22 @@ HttpResponse BrokerController::parse_http_request(const std::string& path, const
             response.filename = "broker_backup.tar";
             response.body = std::move(tar_data);
         }
+    }
+    else if (part[0] == "export2") {
+        std::string tar_data = BrokerMigration::export_to_tar("/backup");
+        if (tar_data.empty()) {
+            response.code = 500;
+        } else {
+            response.code = 200;
+            response.content_type = "application/x-tar";
+            response.filename = "broker_backup2.tar";
+            response.body = std::move(tar_data);
+        }
+    }
+    else if (part[0] == "clear_log") {
+        BrokerLog::clear();
+        response.code = 303;
+        response.location = "/";
     }
     // 4. Статические файлы (.css, .js, .ico, .jpg)
     else if (ends_with(part[0], ".css") || ends_with(part[0], ".js") || 

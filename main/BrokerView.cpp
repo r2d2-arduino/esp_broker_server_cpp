@@ -1,6 +1,7 @@
 #include "BrokerView.h"
 #include "BrokerConf.h"
 #include "BrokerStat.h"
+#include "BrokerLog.h"
 
 #include <sstream>
 #include <cstdio>
@@ -115,8 +116,10 @@ std::string BrokerView::pageMain(const DeviceMap& brokList) {
             html << "<td>" << format_time(updated) << "</td></tr>";
         }
     }
-
-    html << "</table></body></html>";
+    html << "</table>";
+    html << BrokerLog::get_html();
+    
+    html << "</body></html>";
     return html.str();
 }
 

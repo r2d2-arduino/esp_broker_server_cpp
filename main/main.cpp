@@ -9,6 +9,7 @@
 #include "BrokerStat.h"
 #include "BrokerController.h"
 #include "BrokerServer.h"
+#include "BrokerLog.h"
 
 static const char* TAG = "Main";
 
@@ -70,6 +71,7 @@ static void init_filesystem() {
 
 extern "C" void app_main(void) {
     ESP_LOGI(TAG, "Starting ESP-Broker...");
+    BrokerLog::init();
 
     // 1. Обязательная инициализация NVS для работы Wi-Fi
     init_nvs();
