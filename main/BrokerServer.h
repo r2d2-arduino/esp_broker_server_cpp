@@ -6,7 +6,9 @@
 #include <mutex>
 #include "esp_err.h"
 #include "esp_event.h"
+
 #include "BrokerController.h"
+#include "BrokerSubscribe.h"
 
 enum class RequestType {
     UNKNOWN,
@@ -30,6 +32,8 @@ private:
     int listen_sock = -1;
     std::atomic<bool> is_running{false};
     std::atomic<int> conn_cnt{0};
+
+    BrokerSubscribe subscribe_manager;
 
     // Инициализация Wi-Fi (AP + STA)
     void init_wifi_apsta();

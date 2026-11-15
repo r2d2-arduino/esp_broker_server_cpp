@@ -25,7 +25,16 @@ struct ClientTaskContext {
     std::string client_ip;
 };
 
-BrokerServer::BrokerServer(BrokerController& ctrl) : controller(ctrl) {
+BrokerServer::BrokerServer(BrokerController& ctrl)
+    : controller(ctrl),
+      subscribe_manager(ctrl, controller_mutex, is_running) 
+{
+    controller.set_publish_callback([this](const std::string& dev, const std::string& sen, const std::string& val) {
+        this->subscribe_manager.notify(dev, sen, val);
+    });
+    controller.set_subscribers_callback([this]() {
+        return this->subscribe_manager.get_subscribers();
+    });
     init_wifi_apsta();
 }
 
@@ -114,8 +123,11 @@ void BrokerServer::init_wifi_apsta() {
 
     // Настройка клиента (STA)
     wifi_config_t sta_config = {};
+    sta_config.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
     strncpy((char*)sta_config.sta.ssid, SSID, sizeof(sta_config.sta.ssid));
     strncpy((char*)sta_config.sta.password, PASSWORD, sizeof(sta_config.sta.password));
+
+
 
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_config));
@@ -279,12 +291,16 @@ void BrokerServer::handle_client(int client_sock, const std::string& client_ip) 
         req.client_ip = client_ip;
 
         if (req.type == RequestType::PLAIN) {
-            std::string plain_resp;
-            {
-                std::lock_guard<std::mutex> lock(controller_mutex);
-                plain_resp = controller.parse_broker_request(req.path);
+            if (BrokerSubscribe::is_subscribe_cmd(req.path)) {
+                subscribe_manager.handle_client(client_sock, client_ip, req.path);
+            } else {
+                std::string plain_resp;
+                {
+                    std::lock_guard<std::mutex> lock(controller_mutex);
+                    plain_resp = controller.parse_broker_request(req.path);
+                }
+                send_all(client_sock, plain_resp);
             }
-            send_all(client_sock, plain_resp);
         } 
         else if (req.type == RequestType::HTTP) {
             HttpResponse resp;

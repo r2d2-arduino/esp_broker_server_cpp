@@ -168,8 +168,11 @@ std::string BrokerController::parse_broker_request(const std::string& path) {
         
         insert_to_brok_list(part[1], part[2], part[3]);
         broker_stat.insert(part[1], part[2], part[3], brotime.get_curr_time());
+        if (on_publish) {
+            on_publish(part[1], part[2], part[3]);
+        }
         return "pub:ok";
-    } 
+    }
     else if (part[0] == "ret") {
         cJSON *root = cJSON_CreateObject(); // Создаем JSON объект
         
@@ -248,7 +251,10 @@ HttpResponse BrokerController::parse_http_request(const std::string& path, const
             // Запрос на добавление значения
             insert_to_brok_list(params.at("device"), params.at("sensor"), params.at("value"));
             broker_stat.insert(params.at("device"), params.at("sensor"), params.at("value"), brotime.get_curr_time());
-            
+            if (on_publish) {
+                on_publish(params.at("device"), params.at("sensor"), params.at("value"));
+            }
+
             if (params.count("ajax")) {
                 response.code = 200;
                 response.body = "value added";
@@ -257,8 +263,12 @@ HttpResponse BrokerController::parse_http_request(const std::string& path, const
                 response.location = "/";
             }
         } else {
+            std::vector<Subscriber> subs;
+            if (on_get_subscribers) {
+                subs = on_get_subscribers();
+            }
             response.code = 200;
-            response.body = BrokerView::pageMain(brokList);
+            response.body = BrokerView::pageMain(brokList, subs);
         }
     } 
     // 2. Страница добавления нового датчика

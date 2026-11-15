@@ -10,7 +10,7 @@
 
 namespace {
     constexpr size_t MAX_LOG_ENTRIES = 15;
-    constexpr size_t MAX_LOG_LEN = 128;
+    constexpr size_t MAX_LOG_LEN = 192;
 
     struct LogEntry {
         char level; // 'E' или 'W'
@@ -21,17 +21,15 @@ namespace {
     size_t head_idx = 0;
     size_t total_count = 0;
 
+    // Буфер сборки текущей строки (на случай разбитых вызовов vprintf)
+    char line_buf[MAX_LOG_LEN];
+    size_t line_len = 0;
+    char current_level = 0;
+    bool at_line_start = true;
+    bool in_ansi = false;
+
     portMUX_TYPE log_mux = portMUX_INITIALIZER_UNLOCKED;
     vprintf_like_t orig_vprintf = nullptr;
-
-    // Пропускает ANSI-цвета ESP-IDF вида "\033[0;31m"
-    const char* skip_ansi(const char* s) {
-        if (s[0] == '\033' && s[1] == '[') {
-            const char* m = std::strchr(s + 2, 'm');
-            if (m) return m + 1;
-        }
-        return s;
-    }
 
     std::string escape_html(const char* src) {
         std::string out;
@@ -60,53 +58,87 @@ namespace {
             return ret;
         }
 
-        char raw[192];
+        char raw[256];
         int len = vsnprintf(raw, sizeof(raw), fmt, args);
         if (len <= 0) return ret;
 
-        const char* clean = skip_ansi(raw);
-        char lvl = clean[0];
-
-        // Сохраняем только ошибки (E) и предупреждения (W)
-        if (lvl != 'E' && lvl != 'W') {
-            return ret;
-        }
-
-        // Формируем метку времени (реальную дату или секунды с момента старта)
+        // Заранее готовим метку времени на случай начала новой строки E/W
         time_t now;
         time(&now);
         struct tm ti;
         localtime_r(&now, &ti);
 
-        char time_prefix[24];
+        char time_prefix[28];
         if (ti.tm_year + 1900 > 2020) {
-            snprintf(time_prefix, sizeof(time_prefix), "%02d.%02d %02d:%02d:%02d",
+            snprintf(time_prefix, sizeof(time_prefix), "[%02d.%02d %02d:%02d:%02d] ",
                      ti.tm_mday, ti.tm_mon + 1, ti.tm_hour, ti.tm_min, ti.tm_sec);
         } else {
-            snprintf(time_prefix, sizeof(time_prefix), "up %lus",
+            snprintf(time_prefix, sizeof(time_prefix), "[up %lus] ",
                      static_cast<unsigned long>(xTaskGetTickCount() * portTICK_PERIOD_MS / 1000));
         }
 
-        // Отрезаем завершающий ANSI-сброс цвета и переводы строк
-        char msg_body[MAX_LOG_LEN];
-        snprintf(msg_body, sizeof(msg_body), "[%s] %s", time_prefix, clean);
-        char* end_ansi = std::strstr(msg_body, "\033[");
-        if (end_ansi) *end_ansi = '\0';
-        size_t mlen = std::strlen(msg_body);
-        while (mlen > 0 && (msg_body[mlen - 1] == '\n' || msg_body[mlen - 1] == '\r')) {
-            msg_body[--mlen] = '\0';
-        }
-
         portENTER_CRITICAL(&log_mux);
-        ring_buf[head_idx].level = lvl;
-        std::strncpy(ring_buf[head_idx].text, msg_body, MAX_LOG_LEN - 1);
-        ring_buf[head_idx].text[MAX_LOG_LEN - 1] = '\0';
-        head_idx = (head_idx + 1) % MAX_LOG_ENTRIES;
-        if (total_count < MAX_LOG_ENTRIES) {
-            total_count++;
-        }
-        portEXIT_CRITICAL(&log_mux);
 
+        for (int i = 0; i < len && raw[i] != '\0'; ++i) {
+            char c = raw[i];
+
+            // Фильтруем ANSI-коды вида "\033[0;33m" в любом месте строки
+            if (in_ansi) {
+                if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+                    in_ansi = false;
+                }
+                continue;
+            }
+            if (c == '\033') {
+                in_ansi = true;
+                continue;
+            }
+            if (c == '\r') {
+                continue;
+            }
+
+            // По символу '\n' фиксируем собранную строку в кольцевой буфер
+            if (c == '\n') {
+                if ((current_level == 'E' || current_level == 'W') && line_len > 0) {
+                    line_buf[line_len] = '\0';
+                    ring_buf[head_idx].level = current_level;
+                    std::memcpy(ring_buf[head_idx].text, line_buf, line_len + 1);
+                    head_idx = (head_idx + 1) % MAX_LOG_ENTRIES;
+                    if (total_count < MAX_LOG_ENTRIES) {
+                        total_count++;
+                    }
+                }
+                line_len = 0;
+                current_level = 0;
+                at_line_start = true;
+                in_ansi = false;
+                continue;
+            }
+
+            if (at_line_start) {
+                at_line_start = false;
+                // Проверяем формат заголовка ESP-IDF: "E (" или "W ("
+                if ((c == 'E' || c == 'W') && raw[i + 1] == ' ' && raw[i + 2] == '(') {
+                    current_level = c;
+                    size_t plen = std::strlen(time_prefix);
+                    if (plen < MAX_LOG_LEN - 1) {
+                        std::memcpy(line_buf, time_prefix, plen);
+                        line_len = plen;
+                    }
+                    if (line_len < MAX_LOG_LEN - 1) {
+                        line_buf[line_len++] = c;
+                    }
+                } else {
+                    current_level = 0;
+                }
+            } else if (current_level == 'E' || current_level == 'W') {
+                if (line_len < MAX_LOG_LEN - 1) {
+                    line_buf[line_len++] = c;
+                }
+            }
+        }
+
+        portEXIT_CRITICAL(&log_mux);
         return ret;
     }
 } // namespace
@@ -121,6 +153,10 @@ void BrokerLog::clear() {
     portENTER_CRITICAL(&log_mux);
     head_idx = 0;
     total_count = 0;
+    line_len = 0;
+    current_level = 0;
+    at_line_start = true;
+    in_ansi = false;
     portEXIT_CRITICAL(&log_mux);
 }
 
@@ -138,7 +174,7 @@ std::string BrokerLog::get_html() {
     portEXIT_CRITICAL(&log_mux);
 
     if (count == 0) {
-        return ""; // Если ошибок не было — не загромождаем главную страницу
+        return "";
     }
 
     std::string html = "<div class=\"sys-log\" style=\"margin-top:16px;padding:8px;border:1px solid #888;font-family:monospace;font-size:12px;\">";
@@ -146,7 +182,6 @@ std::string BrokerLog::get_html() {
     html += "<strong>System Log (" + std::to_string(count) + ")</strong>";
     html += "<a href=\"/clear_log\">[Clear]</a></div>";
 
-    // Выводим свежие ошибки сверху
     for (size_t i = count; i > 0; --i) {
         const auto& entry = snapshot[i - 1];
         const char* color = (entry.level == 'E') ? "#d32f2f" : "#ed6c02";

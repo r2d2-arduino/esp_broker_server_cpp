@@ -48,7 +48,8 @@ bool BrokerView::is_numeric(const std::string& str, double& out_val) {
 
 // ======== ГЕНЕРАЦИЯ HTML-СТРАНИЦ ========
 
-std::string BrokerView::pageMain(const DeviceMap& brokList) {
+std::string BrokerView::pageMain(const DeviceMap& brokList,
+                                const std::vector<Subscriber>& subscribers) {
     std::ostringstream html;
 
     html << R"(<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><title>ESP-BROKER</title>
@@ -117,6 +118,23 @@ std::string BrokerView::pageMain(const DeviceMap& brokList) {
         }
     }
     html << "</table>";
+    
+    // Таблица подписанных устройств (отображается только при наличии активных подписок)
+    if (!subscribers.empty()) {
+        html << "<h2>Subscribers</h2>"
+             << "<table><tr><th>Client IP</th><th>Device</th><th>Sensor</th><th>Time</th></tr>";
+
+        for (const auto& sub : subscribers) {
+            html << "<tr>"
+                 << "<td>" << sub.ip << "</td>"
+                 << "<td>" << sub.device << "</td>"
+                 << "<td>" << sub.sensor << "</td>"
+                 << "<td>" << format_time(sub.connected_at) << "</td>"
+                 << "</tr>";
+        }
+        html << "</table>";
+    }
+
     html << BrokerLog::get_html();
     
     html << "</body></html>";

@@ -3,7 +3,14 @@
 #include <string>
 #include <vector>
 #include <time.h>
-#include "BrokerController.h"
+#include "BrokerSubscribe.h"
+
+struct SubscriberInfo {
+    std::string ip;
+    std::string device;
+    std::string sensor;
+    time_t connected_at = 0;
+};
 
 class BrokerView {
 private:
@@ -13,8 +20,9 @@ private:
     static bool is_numeric(const std::string& str, double& out_val);
 
 public:
-    // Главная страница со сводной таблицей всех устройств и датчиков
-    static std::string pageMain(const DeviceMap& brokList);
+// Главная страница со сводной таблицей устройств, датчиков и подписчиков
+    static std::string pageMain(const DeviceMap& brokList,
+                                const std::vector<Subscriber>& subscribers = {});
 
     // Страница конкретного устройства с виджетами (шкалы, переключатели, текст, фото)
     static std::string pageDevice(const DeviceMap& brokList, const std::string& device);
