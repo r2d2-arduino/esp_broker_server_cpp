@@ -84,7 +84,7 @@ std::string BrokerView::pageMain(const DeviceMap& brokList,
             // Колонка датчика
             if (device == "broker") {
                 if (sensor == "date") {
-                    html << "<td><a class='btn' href='/synchronize'>" << sensor << "</a></td>";
+                    html << "<td><a class='btn' href='/synchronize'>sync</a></td>";
                 } else {
                     html << "<td>" << sensor << "</td>";
                 }

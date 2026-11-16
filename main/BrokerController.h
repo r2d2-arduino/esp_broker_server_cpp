@@ -58,6 +58,8 @@ public:
     // Конструктор получает ссылки на таймер и статистику
     BrokerController(BrokerTimer& timer, BrokerStat& stat);
 
+    time_t to_local_timestamp(time_t utc_ts) const;
+
     void set_publish_callback(PublishCallback cb) { on_publish = std::move(cb); }
     
     void after_action();
@@ -68,9 +70,13 @@ public:
     std::string parse_broker_request(const std::string& path);
 
     // Маршрутизатор для HTTP запросов
-    HttpResponse parse_http_request(const std::string& path, const std::unordered_map<std::string, std::string>& params);
+    HttpResponse parse_http_request(const std::string& path, 
+                                    const std::unordered_map<std::string, std::string>& params);
 
-    void insert_to_brok_list(const std::string& device, const std::string& sensor, const std::string& value = "");
+    void insert_to_brok_list(const std::string& device,
+                             const std::string& sensor,
+                             const std::string& value = "",
+                             time_t updated = 0 );
     
     const DeviceMap& get_brok_list() const { return brokList; }
 

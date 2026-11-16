@@ -10,6 +10,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <sys/stat.h>
+#include <cstdlib>
 
 static const char *TAG = "BrokerTimer";
 
@@ -167,7 +168,7 @@ bool BrokerTimer::sync_time() {
 void BrokerTimer::save_sunrise() {
     std::ofstream file("/db/sunrize.tmp");
     if (file.is_open()) {
-        file << sunrise << "\n" << sunset << "\n";
+        file << sunrise << "\n" << sunset << "\n" << sunrise_updated.load() << "\n";
         file.close();
         rename("/db/sunrize.tmp", "/db/sunrize");
     } else {
@@ -180,8 +181,19 @@ void BrokerTimer::load_sunrise() {
     if (file.is_open()) {
         std::getline(file, sunrise);
         std::getline(file, sunset);
+
+        std::string ts_str;
+        if (std::getline(file, ts_str) && !ts_str.empty()) {
+            char* endptr = nullptr;
+            long long ts = std::strtoll(ts_str.c_str(), &endptr, 10);
+            if (endptr != ts_str.c_str()) {
+                sunrise_updated = static_cast<time_t>(ts);
+            }
+        }
         file.close();
-        ESP_LOGD(TAG, "Loaded sunrise: %s, sunset: %s", sunrise.c_str(), sunset.c_str());
+
+        ESP_LOGD(TAG, "Loaded sunrise: %s, sunset: %s (updated: %ld)",
+                 sunrise.c_str(), sunset.c_str(), (long)sunrise_updated.load());
     }
 }
 
@@ -225,6 +237,7 @@ bool BrokerTimer::sync_sunrise() {
             if (!sr.empty() && !ss.empty()) {
                 sunrise = sr;
                 sunset = ss;
+                sunrise_updated = get_time_tz();
                 save_sunrise();
                 sunrise_actualed = true;
                 ok = true;

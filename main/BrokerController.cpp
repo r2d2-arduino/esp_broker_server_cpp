@@ -25,10 +25,26 @@ BrokerController::BrokerController(BrokerTimer& timer, BrokerStat& stat)
 
 void BrokerController::after_action() {
     brotime.check_timer();
+    update_time();
 }
 
 void BrokerController::on_wifi_connected() {
     brotime.on_wifi_connected();
+}
+
+time_t BrokerController::to_local_timestamp(time_t utc_ts) const {
+    if (utc_ts <= 0) return 0;
+
+    struct tm timeinfo;
+    localtime_r(&utc_ts, &timeinfo);
+
+#ifdef DST_OFFSET
+    int tz_offset = TIMEZONE + (timeinfo.tm_isdst > 0 ? DST_OFFSET : 0);
+#else
+    int tz_offset = TIMEZONE;
+#endif
+
+    return utc_ts + static_cast<time_t>(tz_offset) * 3600;
 }
 
 bool BrokerController::copy_file(const std::string& src_path, const std::string& dst_path) {
@@ -145,22 +161,29 @@ void BrokerController::conf_to_brok_list_migrate() {
     }
 }
 
-void BrokerController::insert_to_brok_list(const std::string& device, const std::string& sensor, const std::string& value) {
-    brokList[device][sensor] = {value, brotime.get_time_tz()};
+void BrokerController::insert_to_brok_list(const std::string& device,
+                                           const std::string& sensor,
+                                           const std::string& value,
+                                           time_t updated) {
+    time_t ts = (updated > 0) ? updated : brotime.get_time_tz();
+    brokList[device][sensor] = {value, ts};
 }
 
 void BrokerController::update_time() {
-    // Генерация строки даты в формате DD.MM.YYYY
     struct tm timeinfo = brotime.get_curr_time();
     char strftime_buf[64];
-    // tm_mon начинается с 0, tm_year с 1900
     snprintf(strftime_buf, sizeof(strftime_buf), "%02d.%02d.%04d", 
              timeinfo.tm_mday, timeinfo.tm_mon + 1, timeinfo.tm_year + 1900);
-    
-    if (!brotime.get_sunrise().empty()) insert_to_brok_list("broker", "sunrise", brotime.get_sunrise());
-    if (!brotime.get_sunset().empty())  insert_to_brok_list("broker", "sunset", brotime.get_sunset());         
-    
+             
     insert_to_brok_list("broker", "date", std::string(strftime_buf));
+
+    if (!brotime.get_sunset().empty()) {
+        insert_to_brok_list("broker", "sunset", brotime.get_sunset(), brotime.get_sunrise_updated());
+    }
+    if (!brotime.get_sunrise().empty()) {
+        insert_to_brok_list("broker", "sunrise", brotime.get_sunrise(), brotime.get_sunrise_updated());
+    }
+
 }
 
 // --- Маршрутизация PLAIN-запросов (TCP-брокер) ---
@@ -173,6 +196,7 @@ std::string BrokerController::parse_broker_request(const std::string& path) {
     if (part[0] == "pub") {
         if (cnt < 4) return "error:paramcnt";
         
+        ESP_LOGI("BrokerController", "PUB: %s/%s = %s", part[1].c_str(), part[2].c_str(), part[3].c_str());
         insert_to_brok_list(part[1], part[2], part[3]);
         broker_stat.insert(part[1], part[2], part[3], brotime.get_curr_time());
         if (on_publish) {
@@ -190,7 +214,7 @@ std::string BrokerController::parse_broker_request(const std::string& path) {
                 for (const auto& sen_pair : dev_pair.second) {
                     cJSON *sen_arr = cJSON_CreateArray();
                     cJSON_AddItemToArray(sen_arr, cJSON_CreateString(sen_pair.second.value.c_str()));
-                    cJSON_AddItemToArray(sen_arr, cJSON_CreateNumber(sen_pair.second.updated));
+                    cJSON_AddItemToArray(sen_arr, cJSON_CreateNumber(static_cast<double>(to_local_timestamp(sen_pair.second.updated))));
                     cJSON_AddItemToObject(dev_obj, sen_pair.first.c_str(), sen_arr);
                 }
                 cJSON_AddItemToObject(root, dev_pair.first.c_str(), dev_obj);
@@ -203,7 +227,7 @@ std::string BrokerController::parse_broker_request(const std::string& path) {
                 for (const auto& sen_pair : it->second) {
                     cJSON *sen_arr = cJSON_CreateArray();
                     cJSON_AddItemToArray(sen_arr, cJSON_CreateString(sen_pair.second.value.c_str()));
-                    cJSON_AddItemToArray(sen_arr, cJSON_CreateNumber(sen_pair.second.updated));
+                    cJSON_AddItemToArray(sen_arr, cJSON_CreateNumber(static_cast<double>(to_local_timestamp(sen_pair.second.updated))));
                     cJSON_AddItemToObject(root, sen_pair.first.c_str(), sen_arr);
                 }
             }
@@ -216,7 +240,7 @@ std::string BrokerController::parse_broker_request(const std::string& path) {
                 if (sen_it != dev_it->second.end()) {
                     cJSON *sen_arr = cJSON_CreateArray();
                     cJSON_AddItemToArray(sen_arr, cJSON_CreateString(sen_it->second.value.c_str()));
-                    cJSON_AddItemToArray(sen_arr, cJSON_CreateNumber(sen_it->second.updated));
+                    cJSON_AddItemToArray(sen_arr, cJSON_CreateNumber(static_cast<double>(to_local_timestamp(sen_it->second.updated))));
                     cJSON_AddItemToObject(root, part[2].c_str(), sen_arr);
                 }
             }

@@ -118,9 +118,10 @@ void BrokerServer::init_wifi_apsta() {
     ap_config.ap.ssid_len = strlen(AP_SSID);
     strncpy((char*)ap_config.ap.password, AP_PASSWORD, sizeof(ap_config.ap.password));
     ap_config.ap.channel = AP_CHANNEL;
-    // Аппаратный лимит ESP32 для SoftAP — 10 клиентов (в config.py было 16)
     ap_config.ap.max_connection = std::min(AP_MAX_CLIENTS, 10);
     ap_config.ap.authmode = (strlen(AP_PASSWORD) == 0) ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA_WPA2_PSK;
+    ap_config.ap.pmf_cfg.capable = false;  // Отключаем 802.11w PMF / SA Query для совместимости с ESP-клиентами
+    ap_config.ap.pmf_cfg.required = false;
 
     // Настройка клиента (STA)
     wifi_config_t sta_config = {};
@@ -134,6 +135,8 @@ void BrokerServer::init_wifi_apsta() {
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_config));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &sta_config));
     ESP_ERROR_CHECK(esp_wifi_start());
+
+    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
 
     ESP_LOGI(TAG, "Wi-Fi APSTA started. AP SSID: %s", AP_SSID);
 }
@@ -258,6 +261,9 @@ void BrokerServer::handle_client(int client_sock, const std::string& client_ip) 
     struct timeval tv = { .tv_sec = 5, .tv_usec = 0 };
     setsockopt(client_sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     setsockopt(client_sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    int nodelay = 1;
+    setsockopt(client_sock, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
 
     std::string raw_request;
     char rx_buf[1024];
@@ -389,10 +395,13 @@ ParsedRequest BrokerServer::parse_request(const std::string& raw_request) {
     }
     if (trimmed.empty()) return data;
 
-    size_t first_line_end = raw_request.find("\r\n");
+    size_t first_line_end = raw_request.find('\n');
     std::string first_line = (first_line_end != std::string::npos)
                                  ? raw_request.substr(0, first_line_end)
                                  : trimmed;
+    while (!first_line.empty() && (first_line.back() == '\r' || first_line.back() == '\n')) {
+        first_line.pop_back();
+    }
 
     // Разбиваем первую строку по пробелам
     std::vector<std::string> tokens;

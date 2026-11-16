@@ -18,6 +18,7 @@ private:
 
     std::string sunrise = "";
     std::string sunset = "";
+    std::atomic<time_t> sunrise_updated{0};
 
     void apply_timezone();
     std::string http_get_request(const std::string& url);
@@ -38,6 +39,7 @@ public:
 
     std::string get_sunrise() const { return sunrise; }
     std::string get_sunset() const { return sunset; }
+    time_t get_sunrise_updated() const { return sunrise_updated.load(); }
 
     void on_wifi_connected();
     void launch_wifi();
