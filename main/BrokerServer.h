@@ -16,6 +16,7 @@ enum class RequestType {
     HTTP
 };
 
+// Result of splitting a raw TCP payload into a plain command or an HTTP request
 struct ParsedRequest {
     RequestType type = RequestType::UNKNOWN;
     std::string method;
@@ -24,10 +25,12 @@ struct ParsedRequest {
     std::string client_ip;
 };
 
+// Network front-end: Wi-Fi AP+STA bring-up, TCP listener on SOCKET_PORT,
+// per-client FreeRTOS tasks and dispatching to plain/HTTP/subscribe handlers.
 class BrokerServer {
 private:
     BrokerController& controller;
-    std::mutex controller_mutex; // Защита brokList при одновременных запросах
+    std::mutex controller_mutex; // Guards brokList against concurrent requests
 
     int listen_sock = -1;
     std::atomic<bool> is_running{false};
@@ -35,17 +38,17 @@ private:
 
     BrokerSubscribe subscribe_manager;
 
-    // Инициализация Wi-Fi (AP + STA)
+    // Wi-Fi initialization (AP + STA)
     void init_wifi_apsta();
     static void wifi_event_handler(void* arg, esp_event_base_t event_base,
                                    int32_t event_id, void* event_data);
 
-    // Сетевой цикл и обработка клиентов (аналог main.py и onNewClient)
+    // Network loop and client handling (main.py / onNewClient analog)
     static void accept_task(void* arg);
     static void client_task(void* arg);
     void handle_client(int client_sock, const std::string& client_ip);
 
-    // Парсинг запросов и декодирование URL
+    // Request parsing and URL decoding
     ParsedRequest parse_request(const std::string& raw_request);
     std::unordered_map<std::string, std::string> parse_query_params(const std::string& param_str);
     std::string url_decode(const std::string& str);
@@ -57,5 +60,5 @@ public:
 
     void start();
     void stop();
-    void tick(); // Периодический вызов check_timer()
+    void tick(); // Periodic check_timer() call from the main loop
 };

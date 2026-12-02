@@ -13,7 +13,7 @@ namespace {
     constexpr size_t MAX_LOG_LEN = 192;
 
     struct LogEntry {
-        char level; // 'E' или 'W'
+        char level; // 'E' or 'W'
         char text[MAX_LOG_LEN];
     };
 
@@ -21,7 +21,7 @@ namespace {
     size_t head_idx = 0;
     size_t total_count = 0;
 
-    // Буфер сборки текущей строки (на случай разбитых вызовов vprintf)
+    // Line assembly buffer (vprintf may deliver a single line in several calls)
     char line_buf[MAX_LOG_LEN];
     size_t line_len = 0;
     char current_level = 0;
@@ -46,14 +46,16 @@ namespace {
         return out;
     }
 
+    // Log hook: forwards everything to the UART console, then scans the text
+    // for complete E/W lines and stores them in the ring buffer
     int custom_vprintf(const char* fmt, va_list args) {
-        // Сначала всегда выводим в стандартную UART-консоль
+        // Always forward to the standard UART console first
         va_list args_copy;
         va_copy(args_copy, args);
         int ret = orig_vprintf ? orig_vprintf(fmt, args_copy) : vprintf(fmt, args_copy);
         va_end(args_copy);
 
-        // Игнорируем вызовы из прерываний (ISR)
+        // Ignore calls made from interrupt context (ISR)
         if (xPortInIsrContext()) {
             return ret;
         }
@@ -62,7 +64,7 @@ namespace {
         int len = vsnprintf(raw, sizeof(raw), fmt, args);
         if (len <= 0) return ret;
 
-        // Заранее готовим метку времени на случай начала новой строки E/W
+        // Prepare the timestamp prefix in case a new E/W line starts here
         time_t now;
         time(&now);
         struct tm ti;
@@ -79,10 +81,12 @@ namespace {
 
         portENTER_CRITICAL(&log_mux);
 
+        // Character-by-character scan: strip ANSI colors, detect line level,
+        // commit completed E/W lines into the ring buffer on '\n'
         for (int i = 0; i < len && raw[i] != '\0'; ++i) {
             char c = raw[i];
 
-            // Фильтруем ANSI-коды вида "\033[0;33m" в любом месте строки
+            // Filter ANSI sequences like "\033[0;33m" anywhere in the line
             if (in_ansi) {
                 if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
                     in_ansi = false;
@@ -97,7 +101,7 @@ namespace {
                 continue;
             }
 
-            // По символу '\n' фиксируем собранную строку в кольцевой буфер
+            // On '\n' commit the assembled line into the ring buffer
             if (c == '\n') {
                 if ((current_level == 'E' || current_level == 'W') && line_len > 0) {
                     line_buf[line_len] = '\0';
@@ -117,7 +121,7 @@ namespace {
 
             if (at_line_start) {
                 at_line_start = false;
-                // Проверяем формат заголовка ESP-IDF: "E (" или "W ("
+                // Detect the ESP-IDF header format: "E (" or "W ("
                 if ((c == 'E' || c == 'W') && raw[i + 1] == ' ' && raw[i + 2] == '(') {
                     current_level = c;
                     size_t plen = std::strlen(time_prefix);
@@ -165,6 +169,7 @@ std::string BrokerLog::get_html() {
     size_t count = 0;
     size_t start = 0;
 
+    // Copy the ring buffer under the lock so rendering stays lock-free
     portENTER_CRITICAL(&log_mux);
     count = total_count;
     start = (total_count < MAX_LOG_ENTRIES) ? 0 : head_idx;
@@ -177,6 +182,7 @@ std::string BrokerLog::get_html() {
         return "";
     }
 
+    // Render newest entries first, errors in red and warnings in orange
     std::string html = "<div class=\"sys-log\" style=\"margin-top:16px;padding:8px;border:1px solid #888;font-family:monospace;font-size:12px;\">";
     html += "<div style=\"display:flex;justify-content:space-between;margin-bottom:6px;\">";
     html += "<strong>System Log (" + std::to_string(count) + ")</strong>";

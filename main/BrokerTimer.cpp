@@ -19,11 +19,11 @@ std::atomic<bool> BrokerTimer::wifi_actualed{false};
 BrokerTimer::BrokerTimer() {
     apply_timezone();
     load_time();
-    load_sunrise(); // Восстанавливаем кэш восхода/заката при старте
+    load_sunrise(); // Restore the sunrise/sunset cache at startup
     check_timer();
 }
 
-// ======== HTTP УТИЛИТЫ ========
+// ======== HTTP UTILITIES ========
 
 esp_err_t _http_event_handler(esp_http_client_event_t *evt) {
     if (evt->event_id == HTTP_EVENT_ON_DATA) {
@@ -40,11 +40,11 @@ std::string BrokerTimer::http_get_request(const std::string& url) {
     config.event_handler = _http_event_handler;
     config.user_data = &response_buffer;
     config.timeout_ms = 5000;
-    config.disable_auto_redirect = true; // Защита от редиректа в HTTPS
+    config.disable_auto_redirect = true; // Guard against redirects into HTTPS
 
     esp_http_client_handle_t client = esp_http_client_init(&config);
     esp_err_t err = esp_http_client_perform(client);
-    
+
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "HTTP GET request failed: %s", esp_err_to_name(err));
         response_buffer.clear();
@@ -59,14 +59,14 @@ std::string BrokerTimer::http_get_request(const std::string& url) {
     return response_buffer;
 }
 
-// ======== ВРЕМЯ И СИНХРОНИЗАЦИЯ ========
+// ======== TIME AND SYNCHRONIZATION ========
 
 time_t BrokerTimer::save_time() {
     time_t now;
     time(&now);
     struct tm timeinfo;
     localtime_r(&now, &timeinfo);
-    
+
     if (timeinfo.tm_year + 1900 > 2020) {
         std::ofstream file("/db/timer.tmp");
         if (file.is_open()) {
@@ -89,7 +89,7 @@ time_t BrokerTimer::load_time() {
         file >> itime;
         file.close();
     }
-    
+
     if (itime > 0) {
         struct timeval tv = { .tv_sec = itime, .tv_usec = 0 };
         settimeofday(&tv, NULL);
@@ -98,20 +98,23 @@ time_t BrokerTimer::load_time() {
     return itime;
 }
 
+// Spawn a one-shot background task that syncs the clock via SNTP.
+// Returns immediately; is_syncing guards against concurrent runs.
 bool BrokerTimer::sync_time() {
     if (is_syncing.exchange(true)) {
         return true;
     }
 
-    // 4096 байт достаточно для SNTP + plain HTTP + cJSON
+    // 4096 bytes is enough for SNTP + plain HTTP + cJSON
     xTaskCreate([](void* arg) {
         BrokerTimer* self = static_cast<BrokerTimer*>(arg);
 
+        // Make sure the STA link is up before talking to the NTP server
         if (!wifi_actualed.load()) {
             self->launch_wifi();
             int wifi_wait = 0;
             while (!wifi_actualed.load() && wifi_wait++ < 15) {
-                vTaskDelay(pdMS_TO_TICKS(500)); // Ждём до 7.5 секунд получения IP
+                vTaskDelay(pdMS_TO_TICKS(500)); // Wait up to 7.5 seconds for an IP
             }
         }
 
@@ -132,6 +135,7 @@ bool BrokerTimer::sync_time() {
         esp_sntp_setservername(0, TIME_HOST);
         esp_sntp_init();
 
+        // Poll the SNTP status until the time is set or retries run out
         int retry = 0;
         const int retry_count = 10;
         while (esp_sntp_get_sync_status() == SNTP_SYNC_STATUS_RESET && ++retry < retry_count) {
@@ -147,7 +151,7 @@ bool BrokerTimer::sync_time() {
                      timeinfo.tm_mday, timeinfo.tm_mon + 1, timeinfo.tm_year + 1900,
                      timeinfo.tm_hour, timeinfo.tm_min, timeinfo.tm_sec);
 
-            // Сразу после синхронизации даты обновляем восход и закат
+            // Refresh sunrise/sunset right after the date becomes valid
             if (!self->sunrise_actualed.load()) {
                 self->sync_sunrise();
             }
@@ -163,7 +167,7 @@ bool BrokerTimer::sync_time() {
     return true;
 }
 
-// ======== ВОСХОД И ЗАКАТ ========
+// ======== SUNRISE AND SUNSET ========
 
 void BrokerTimer::save_sunrise() {
     std::ofstream file("/db/sunrize.tmp");
@@ -197,12 +201,13 @@ void BrokerTimer::load_sunrise() {
     }
 }
 
+// Query sunrise-sunset.org for the configured coordinates and cache the result
 bool BrokerTimer::sync_sunrise() {
     ESP_LOGD(TAG, "Sync sunrise");
     std::string url = std::string("http://api.sunrise-sunset.org/json?lat=") +
                       SUNRISE_LAT + "&lng=" + SUNRISE_LNG + "&formatted=0";
     std::string json_response = http_get_request(url);
-    
+
     if (json_response.empty()) {
         ESP_LOGE(TAG, "Sunrise API request failed");
         return false;
@@ -210,17 +215,18 @@ bool BrokerTimer::sync_sunrise() {
 
     cJSON *root = cJSON_Parse(json_response.c_str());
     if (root == NULL) return false;
-    
+
     bool ok = false;
     cJSON *results = cJSON_GetObjectItem(root, "results");
     if (results) {
         cJSON *sunrise_json = cJSON_GetObjectItem(results, "sunrise");
         cJSON *sunset_json = cJSON_GetObjectItem(results, "sunset");
-        
+
         if (cJSON_IsString(sunrise_json) && cJSON_IsString(sunset_json)) {
             struct tm curr = get_curr_time();
             int tz_offset = TIMEZONE + (curr.tm_isdst > 0 ? DST_OFFSET : 0);
 
+            // Convert an ISO-8601 UTC time string to local "HH:MM"
             auto parse_utc_to_local = [tz_offset](const std::string& iso) -> std::string {
                 size_t t_pos = iso.find('T');
                 if (t_pos == std::string::npos || iso.size() < t_pos + 6) return "";
@@ -245,12 +251,12 @@ bool BrokerTimer::sync_sunrise() {
             }
         }
     }
-    
+
     cJSON_Delete(root);
     return ok;
 }
 
-// ======== УТИЛИТЫ ВРЕМЕНИ ========
+// ======== TIME UTILITIES ========
 
 time_t BrokerTimer::get_time_tz() const {
     time_t now;
@@ -286,7 +292,7 @@ void BrokerTimer::launch_wifi() {
     esp_wifi_connect();
 }
 
-// ======== ПЛАНИРОВЩИК (EVENT SCHEDULER) ========
+// ======== EVENT SCHEDULER ========
 
 void BrokerTimer::check_timer() {
     struct tm curr_time = get_curr_time();
@@ -298,12 +304,12 @@ void BrokerTimer::check_timer() {
         prev_day = day;
         every_day();
     }
-    
+
     if (prev_hour != hour) {
         prev_hour = hour;
         every_hour();
     }
-    
+
     if (prev_minute != minute) {
         if (minute % 10 == 1 || prev_minute == 60) {
             every_10_minute();
@@ -326,7 +332,7 @@ bool BrokerTimer::every_hour() {
     if (!wifi_actualed.load()) {
         launch_wifi();
     } else if (!time_actualed.load() || !sunrise_actualed.load()) {
-        // Повторная попытка, если в полночь или при старте роутер/интернет были недоступны
+        // Retry if the router/internet was unavailable at midnight or at startup
         sync_time();
     }
     return true;
@@ -343,6 +349,7 @@ bool BrokerTimer::every_minute() {
     return true;
 }
 
+// Configure the POSIX TZ string; DST switches on the last Sunday of March/October
 void BrokerTimer::apply_timezone() {
     char tz_str[64];
     int std_tz = TIMEZONE;

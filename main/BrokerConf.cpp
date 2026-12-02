@@ -8,7 +8,7 @@
 
 static const char* TAG = "BrokerConf";
 
-// Инициализация статического кэша
+// Static cache definition
 std::unordered_map<std::string, std::unordered_map<std::string, SensorParams>> BrokerConf::paramList;
 
 int BrokerConf::parse_int_safe(const std::string& str, int default_val) {
@@ -54,6 +54,7 @@ SensorParams BrokerConf::getParams(const std::string& device, const std::string&
     return params;
 }
 
+// Write the serialized config to /db and mirror it into /backup
 void BrokerConf::insert2DB(const std::string& device, const std::string& sensor, const std::string& params_str) {
     std::string fname = "/db/" + device + "." + sensor + ".conf";
     std::ofstream file(fname);
@@ -80,11 +81,12 @@ void BrokerConf::deleteFromDB(const std::string& device, const std::string& sens
         ESP_LOGW(TAG, "No conf found to delete: %s", fname.c_str());
     }
 
-    // Удаляем и бэкап, чтобы удалённый датчик не восстановился после перезагрузки
+    // Remove the backup too, so a deleted sensor is not restored after reboot
     std::string backup_fname = "/backup/" + device + "." + sensor + ".conf";
     std::remove(backup_fname.c_str());
 }
 
+// Load a config from /db; fall back to /backup when the primary file is missing or empty
 SensorParams BrokerConf::getFromDB(const std::string& device, const std::string& sensor) {
     SensorParams params;
     params.name = sensor;
@@ -93,6 +95,7 @@ SensorParams BrokerConf::getFromDB(const std::string& device, const std::string&
     std::string backup_fname = "/backup/" + device + "." + sensor + ".conf";
     std::string data_str;
 
+    // Read the primary config file
     std::ifstream file(fname);
     if (file.is_open()) {
         std::ostringstream ss;
@@ -101,7 +104,7 @@ SensorParams BrokerConf::getFromDB(const std::string& device, const std::string&
         file.close();
     }
 
-    // Если в /db файла нет или он пуст — пробуем восстановить из /backup
+    // If the /db file is missing or empty, try to restore it from /backup
     if (data_str.empty()) {
         std::ifstream backup_file(backup_fname);
         if (backup_file.is_open()) {
@@ -122,9 +125,10 @@ SensorParams BrokerConf::getFromDB(const std::string& device, const std::string&
     }
 
     if (data_str.empty()) {
-        return params; // Бэкапа нет — оставляем значения по умолчанию
+        return params; // No backup either — keep the defaults
     }
 
+    // Parse the "key=value&key=value" serialization
     std::istringstream stream(data_str);
     std::string pair;
     while (std::getline(stream, pair, '&')) {
@@ -157,6 +161,7 @@ void BrokerConf::removeFromList(const std::string& device, const std::string& se
     }
 }
 
+// Cache lookup; on a miss load the config from disk and populate the cache
 SensorParams BrokerConf::getFromList(const std::string& device, const std::string& sensor) {
     auto dev_it = paramList.find(device);
     if (dev_it != paramList.end()) {

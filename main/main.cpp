@@ -13,6 +13,7 @@
 
 static const char* TAG = "Main";
 
+// Initialize NVS flash; erase and re-init if the partition is full or has an incompatible version
 static void init_nvs() {
     esp_err_t ret = nvs_flash_init();
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
@@ -22,6 +23,7 @@ static void init_nvs() {
     ESP_ERROR_CHECK(ret);
 }
 
+// Mount a LittleFS partition at base_path, formatting it on first use if mounting fails
 static void mount_littlefs(const char* base_path, const char* partition_label) {
     esp_vfs_littlefs_conf_t conf = {};
     conf.base_path = base_path;
@@ -40,11 +42,12 @@ static void mount_littlefs(const char* base_path, const char* partition_label) {
     ESP_LOGI("FS", "LittleFS %s mounted: %d / %d bytes used", base_path, (int)used, (int)total);
 }
 
+// Mount all filesystem partitions used by the broker
 static void init_filesystem() {
     mount_littlefs("/db", "db");
     mount_littlefs("/backup", "backup");
 
-    // Монтируем раздел /web
+    // Mount the /web partition (read-only web assets)
     esp_vfs_spiffs_conf_t web_conf = {
         .base_path = "/web",
         .partition_label = "web",
@@ -56,7 +59,7 @@ static void init_filesystem() {
         ESP_LOGE(TAG, "Failed to mount /web (%s)", esp_err_to_name(ret));
     }
 
-    // Монтируем раздел /migration
+    // Mount the /migration partition (one-shot file import into /db)
     esp_vfs_spiffs_conf_t mig_conf = {
         .base_path = "/migration",
         .partition_label = "migration",
@@ -69,28 +72,29 @@ static void init_filesystem() {
     }
 }
 
+// Application entry point: bring up storage, broker components and the network server
 extern "C" void app_main(void) {
     ESP_LOGI(TAG, "Starting ESP-Broker...");
     BrokerLog::init();
 
-    // 1. Обязательная инициализация NVS для работы Wi-Fi
+    // 1. NVS init is required for Wi-Fi to work
     init_nvs();
 
-    // 2. Монтирование разделов /db и /backup во Flash-памяти
+    // 2. Mount the /db and /backup partitions in flash
     init_filesystem();
 
-    // 3. Создание основных компонентов брокера
+    // 3. Create the core broker components
     static BrokerTimer timer;
     static BrokerStat stat;
     static BrokerController controller(timer, stat);
     static BrokerServer server(controller);
 
-    // 4. Запуск TCP/HTTP сервера (внутри поднимается задача FreeRTOS)
+    // 4. Start the TCP/HTTP server (spawns its own FreeRTOS task)
     server.start();
 
     ESP_LOGI(TAG, "Broker-Server started and waiting for clients.");
 
-    // Удерживаем app_main активным, передавая управление планировщику FreeRTOS[cite: 30]
+    // Keep app_main alive and hand control over to the FreeRTOS scheduler
     while (true) {
         server.tick();
         vTaskDelay(pdMS_TO_TICKS(1000));

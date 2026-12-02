@@ -20,11 +20,11 @@ BrokerStat::BrokerStat() {
 }
 
 bool BrokerStat::is_valid_period(const std::string& period) {
-    return period == "minutes" || period == "hours" || period == "days" || 
+    return period == "minutes" || period == "hours" || period == "days" ||
            period == "weeks" || period == "months";
 }
 
-// --- Вспомогательные функции ---
+// --- Helper functions ---
 
 std::vector<std::string> BrokerStat::split(const std::string& str, char delimiter) {
     std::vector<std::string> tokens;
@@ -49,7 +49,7 @@ std::string BrokerStat::check_value(const std::string& v) {
     try {
         size_t pos;
         float val = std::stof(v, &pos);
-        if (pos == v.length()) { // Проверка, что вся строка — число
+        if (pos == v.length()) { // The whole string must be a number
             if (val == std::floor(val)) return "int";
             return "float";
         }
@@ -57,11 +57,11 @@ std::string BrokerStat::check_value(const std::string& v) {
     return "str";
 }
 
-// --- Календарная математика ---
+// --- Calendar math ---
 
 int BrokerStat::get_curr_week(int wday, int tday) {
-    // В C++ tm_wday = 0 (Sunday). В вашем коде требуется адаптация, если неделя с ПН.
-    // Если tday - это день в году (0..365)
+    // In C++ tm_wday = 0 (Sunday); adapt here if weeks must start on Monday.
+    // tday is the day of year (0..365)
     int wdif = (tday - wday - 1 + 7) % 7;
     int week = (tday - wday - 1 - wdif) / 7;
     if (wdif > 3) week += 1;
@@ -73,7 +73,7 @@ std::string BrokerStat::avg_value(const std::string& old_value, const std::strin
     try {
         float old_v = std::stof(old_value);
         float new_v = std::stof(new_value);
-        
+
         char buf[32];
         snprintf(buf, sizeof(buf), "%.2f", (old_v + new_v) / 2.0f);
         return std::string(buf);
@@ -102,12 +102,12 @@ int BrokerStat::prev_day(int day, int month, int year) {
 std::vector<int> BrokerStat::prev_week_days(int wday, int day, int month, int year) {
     int pointDay = day;
     std::vector<int> weekDays(7, 0);
-    
+
     while (wday > 0) {
         wday--;
         pointDay = prev_day(pointDay, month, year);
     }
-    
+
     for (int i = 6; i >= 0; i--) {
         pointDay = prev_day(pointDay, month, year);
         weekDays[i] = pointDay;
@@ -133,7 +133,7 @@ void BrokerStat::make_backup(const std::string& path, const std::string& data) {
     }
 }
 
-// --- Основная логика ---
+// --- Core logic ---
 
 bool BrokerStat::load_stat_file(const std::string& file_path,
                                 std::vector<std::string>& updated,
@@ -165,6 +165,7 @@ bool BrokerStat::load_stat_file(const std::string& file_path,
            !days.empty() && !weeks.empty() && !months.empty();
 }
 
+// Read one period row from /db, falling back to /backup, then to empty defaults
 std::vector<std::string> BrokerStat::find(const std::string& device, const std::string& sensor, const std::string& period) {
     if (!periods.count(period)) return {};
 
@@ -195,6 +196,7 @@ std::vector<std::string> BrokerStat::find(const std::string& device, const std::
     return get_default_data(period);
 }
 
+// Store a new value and roll the aggregates forward when minute/hour/day change
 bool BrokerStat::insert(const std::string& device, const std::string& sensor, const std::string& value, const struct tm& currTime) {
     if (check_value(value) == "str") return false;
 
@@ -212,6 +214,7 @@ bool BrokerStat::insert(const std::string& device, const std::string& sensor, co
 
     std::vector<std::string> updated, minutes, hours, days, weeks, months;
 
+    // Load existing statistics: /db first, then /backup, otherwise start fresh
     if (!load_stat_file(path, updated, minutes, hours, days, weeks, months)) {
         if (load_stat_file(backup, updated, minutes, hours, days, weeks, months)) {
             ESP_LOGW(TAG, "Restored stat from backup: %s", backup.c_str());
@@ -226,14 +229,14 @@ bool BrokerStat::insert(const std::string& device, const std::string& sensor, co
         }
     }
 
-    // Безопасное обновление индексов
+    // Bounds-safe slot updates
     if (minute < minutes.size()) minutes[minute] = value;
     if (hour < hours.size()) hours[hour] = avg_value(hours[hour], value);
     if (day < days.size()) days[day] = avg_value(days[day], value);
     if (week < weeks.size()) weeks[week] = avg_value(weeks[week], value);
     if (month < months.size()) months[month] = avg_value(months[month], value);
 
-    // Перерасчет при смене минуты
+    // Minute changed: clear the slots between the old and the new minute
     int oldMinute = std::stoi(updated[4]);
     if (minute != oldMinute) {
         if (minute > oldMinute) {
@@ -244,7 +247,7 @@ bool BrokerStat::insert(const std::string& device, const std::string& sensor, co
         }
     }
 
-    // Перерасчет при смене часа
+    // Hour changed: finalize the previous hour as the mean of its minute slots
     int oldHour = std::stoi(updated[3]);
     if (hour != oldHour) {
         float minSum = 0; int minCnt = 60;
@@ -260,7 +263,7 @@ bool BrokerStat::insert(const std::string& device, const std::string& sensor, co
         }
     }
 
-    // Перерасчет при смене дня
+    // Day changed: finalize the previous day as the mean of its hour slots
     int oldDay = std::stoi(updated[2]);
     bool is_new_day = (day != oldDay);
     if (is_new_day) {
@@ -288,7 +291,7 @@ bool BrokerStat::insert(const std::string& device, const std::string& sensor, co
         out << full_data;
     }
 
-    // Бэкап раз в день, а также при первом создании файла (если бэкапа ещё нет)
+    // Back up once a day, and on first file creation (when no backup exists yet)
     struct stat st = {0};
     if (is_new_day || stat(backup.c_str(), &st) != 0) {
         make_backup(backup, full_data);
@@ -297,30 +300,31 @@ bool BrokerStat::insert(const std::string& device, const std::string& sensor, co
     return true;
 }
 
-// --- Формирование данных для графиков (Shifting Area) ---
+// --- Chart data preparation (Shifting Area) ---
 
 ChartData BrokerStat::get_chart_data_n_labels(const std::string& device, const std::string& sensor, const std::string& currPeriod, time_t updated_time) {
     const char* month_names[] = {"?", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-    
+
     struct tm curr_time;
     localtime_r(&updated_time, &curr_time);
 
     std::vector<std::string> raw_data = find(device, sensor, currPeriod);
     std::vector<int> shifted_period = get_shifted_period(currPeriod, curr_time);
 
+    // Walk the rotated index order, skipping empty slots, and build value/label pairs
     ChartData result;
     for (int pi : shifted_period) {
         if (pi < raw_data.size() && raw_data[pi] != "-") {
             result.data.push_back(raw_data[pi]);
-            
+
             if (currPeriod == "months" && pi <= 12) {
-                result.labels.push_back(std::string("\"") + month_names[pi] + "\""); // Для JS формата
+                result.labels.push_back(std::string("\"") + month_names[pi] + "\""); // JS string format
             } else {
                 result.labels.push_back(std::to_string(pi));
             }
         }
     }
-    
+
     return result;
 }
 

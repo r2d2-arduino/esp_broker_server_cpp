@@ -32,20 +32,20 @@ bool BrokerSubscribe::send_all(int sock, const std::string& data) {
 
 void BrokerSubscribe::enable_keepalive(int sock) {
     int keepalive = 1;
-    int keepidle  = 15; // Начать проверку через 15 сек тишины
-    int keepintvl = 5;  // Интервал между пакетами проверки — 5 сек
-    int keepcnt   = 3;  // Закрыть сокет после 3 неудачных проверок (~30 сек)
+    int keepidle  = 15; // Start probing after 15 s of silence
+    int keepintvl = 5;  // Interval between probe packets — 5 s
+    int keepcnt   = 3;  // Drop the socket after 3 failed probes (~30 s)
 
     setsockopt(sock, SOL_SOCKET, SO_KEEPALIVE, &keepalive, sizeof(keepalive));
     setsockopt(sock, IPPROTO_TCP, TCP_KEEPIDLE, &keepidle, sizeof(keepidle));
     setsockopt(sock, IPPROTO_TCP, TCP_KEEPINTVL, &keepintvl, sizeof(keepintvl));
     setsockopt(sock, IPPROTO_TCP, TCP_KEEPCNT, &keepcnt, sizeof(keepcnt));
 
-    // Снимаем 5-секундный таймаут чтения, чтобы сокет ожидал события бессрочно
+    // Remove the 5-second read timeout so the socket waits for events indefinitely
     struct timeval tv_inf = { .tv_sec = 0, .tv_usec = 0 };
     setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv_inf, sizeof(tv_inf));
 
-    // Короткий таймаут на отправку (2 сек), чтобы зависший клиент не тормозил рассылку
+    // Short send timeout (2 s) so a stalled client cannot slow down the broadcast
     struct timeval tv_snd = { .tv_sec = 2, .tv_usec = 0 };
     setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv_snd, sizeof(tv_snd));
 }
@@ -60,7 +60,10 @@ std::string BrokerSubscribe::get_peer_ip(int sock) {
     }
     return "unknown";
 }
+
+// Register a "sub[/<device>[/<sensor>]]" command and send the current value snapshot
 void BrokerSubscribe::register_subscriber(int client_sock, const std::string& client_ip, const std::string& path) {
+    // Parse the device/sensor filters, defaulting to "*" (match everything)
     std::string dev_filter = "*";
     std::string sen_filter = "*";
 
@@ -76,6 +79,7 @@ void BrokerSubscribe::register_subscriber(int client_sock, const std::string& cl
         }
     }
 
+    // Add the subscription unless this socket already has an identical one
     {
         std::lock_guard<std::mutex> lock(sub_mutex);
         bool exists = false;
@@ -91,7 +95,7 @@ void BrokerSubscribe::register_subscriber(int client_sock, const std::string& cl
         send_all(client_sock, "sub:ok\n");
     }
 
-    // Снимок текущих значений для нового подписчика
+    // Snapshot of the current values for the new subscriber
     std::string snapshot;
     {
         std::lock_guard<std::mutex> lock(controller_mutex);
@@ -129,6 +133,8 @@ void BrokerSubscribe::handle_client(int client_sock, const std::string& first_cm
     handle_client(client_sock, get_peer_ip(client_sock), first_cmd);
 }
 
+// Long-lived connection loop: register the first command, then process
+// newline-separated commands until the client disconnects or the server stops
 void BrokerSubscribe::handle_client(int client_sock, const std::string& client_ip, const std::string& first_cmd) {
     enable_keepalive(client_sock);
     register_subscriber(client_sock, client_ip, first_cmd);
@@ -143,6 +149,7 @@ void BrokerSubscribe::handle_client(int client_sock, const std::string& client_i
         }
         rx_accum.append(buf, r);
 
+        // Extract and handle every complete line in the receive buffer
         size_t pos;
         while ((pos = rx_accum.find('\n')) != std::string::npos) {
             std::string line = rx_accum.substr(0, pos);
@@ -181,7 +188,7 @@ void BrokerSubscribe::notify(const std::string& device, const std::string& senso
 
     std::string msg = "upd/" + device + "/" + sensor + "/" + value + "\n";
 
-    // Исключаем дублирующую отправку, если у одного сокета несколько пересекающихся подписок
+    // Avoid duplicate sends when one socket holds several overlapping subscriptions
     std::vector<int> notified_socks;
     for (const auto& sub : subscribers) {
         bool dev_match = (sub.device == "*" || sub.device == device);
@@ -195,4 +202,3 @@ void BrokerSubscribe::notify(const std::string& device, const std::string& senso
         }
     }
 }
-

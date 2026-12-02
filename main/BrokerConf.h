@@ -3,7 +3,7 @@
 #include <string>
 #include <unordered_map>
 
-// ======== СИСТЕМНЫЕ КОНСТАНТЫ (аналог config.py) ========
+// ======== SYSTEM CONSTANTS (config.py analog) ========
 #if __has_include("Config.h")
     #include "Config.h"
 #endif
@@ -24,7 +24,7 @@
     #define AP_PASSWORD "12345678"
 #endif
 
-// Раскомментируйте для статического IP клиента (аналог WIFI_ADDR в config.py)
+// Uncomment for a static client IP (WIFI_ADDR analog in config.py)
 #define USE_STATIC_WIFI_IP
 constexpr const char* WIFI_STATIC_IP     = "192.168.0.120";
 constexpr const char* WIFI_STATIC_MASK   = "255.255.255.0";
@@ -44,8 +44,9 @@ constexpr int         DST_OFFSET         = 1;
 constexpr const char* SUNRISE_LAT        = "50.4500336";
 constexpr const char* SUNRISE_LNG        = "30.5241361";
 
-// ======== НАСТРОЙКИ ДАТЧИКА (аналог DEFAULT_PARAMS) ========
+// ======== SENSOR SETTINGS (DEFAULT_PARAMS analog) ========
 
+// Per-sensor presentation settings stored in /db/<device>.<sensor>.conf
 struct SensorParams {
     std::string name     = "";
     std::string unit     = "";
@@ -57,24 +58,28 @@ struct SensorParams {
     std::string link     = "";
 };
 
+// Sensor configuration store: RAM cache backed by files in /db with a /backup mirror.
+// Config files use a "key=value&key=value" serialization format.
 class BrokerConf {
 private:
-    // Кэш конфигураций в оперативной памяти: [device][sensor] -> SensorParams
+    // In-memory configuration cache: [device][sensor] -> SensorParams
     static std::unordered_map<std::string, std::unordered_map<std::string, SensorParams>> paramList;
 
+    // Parse an integer, falling back to default_val on empty or invalid input
     static int parse_int_safe(const std::string& str, int default_val);
+    // Apply a single key=value pair to a SensorParams structure
     static void apply_key_value(SensorParams& params, const std::string& key, const std::string& val);
 
 public:
-    // Получение настроек (с подстановкой значений по умолчанию)
+    // Get sensor settings with defaults filled in (name falls back to the sensor id)
     static SensorParams getParams(const std::string& device, const std::string& sensor);
 
-    // Работа с файловой системой (/db/<device>.<sensor>.conf)
+    // Filesystem operations (/db/<device>.<sensor>.conf, mirrored into /backup)
     static void insert2DB(const std::string& device, const std::string& sensor, const std::string& params_str);
     static void deleteFromDB(const std::string& device, const std::string& sensor);
     static SensorParams getFromDB(const std::string& device, const std::string& sensor);
 
-    // Работа с кэшем в RAM
+    // RAM cache operations (cache miss loads the config from disk)
     static void add2List(const std::string& device, const std::string& sensor, const SensorParams& params);
     static void removeFromList(const std::string& device, const std::string& sensor);
     static SensorParams getFromList(const std::string& device, const std::string& sensor);

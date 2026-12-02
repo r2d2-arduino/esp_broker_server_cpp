@@ -9,7 +9,7 @@
 #include <cctype>
 #include <algorithm>
 
-// ======== ВСПОМОГАТЕЛЬНЫЕ МЕТОДЫ ========
+// ======== HELPER METHODS ========
 
 std::string BrokerView::format_time(time_t updated) {
     struct tm currTime;
@@ -46,7 +46,7 @@ bool BrokerView::is_numeric(const std::string& str, double& out_val) {
     return (endptr != str.c_str() && *endptr == '\0');
 }
 
-// ======== ГЕНЕРАЦИЯ HTML-СТРАНИЦ ========
+// ======== HTML PAGE GENERATION ========
 
 std::string BrokerView::pageMain(const DeviceMap& brokList,
                                 const std::vector<Subscriber>& subscribers) {
@@ -60,6 +60,7 @@ std::string BrokerView::pageMain(const DeviceMap& brokList,
 <h1>ESP-BROKER<a class="btn add" href="/add">+</a><a href="/export" class="export" title="Backup DB">⇩</a></h1>
 <table><tr><th>Device</th><th>Sensor</th><th>Value</th><th>Time</th></tr>)";
 
+    // One table row per sensor; the device cell spans all of its sensors
     for (const auto& [device, sensors] : brokList) {
         size_t csen = sensors.size();
 
@@ -70,7 +71,7 @@ std::string BrokerView::pageMain(const DeviceMap& brokList,
 
             html << "<tr>";
 
-            // Колонка устройства (объединяется по вертикали через rowspan)
+            // Device column (merged vertically via rowspan)
             if (csen > 0) {
                 if (device == "broker") {
                     html << "<td rowspan='" << csen << "'>" << device << "</td>";
@@ -81,7 +82,7 @@ std::string BrokerView::pageMain(const DeviceMap& brokList,
                 csen = 0;
             }
 
-            // Колонка датчика
+            // Sensor column: link style depends on the sensor type
             if (device == "broker") {
                 if (sensor == "date") {
                     html << "<td><a class='btn' href='/synchronize'>sync</a></td>";
@@ -96,7 +97,7 @@ std::string BrokerView::pageMain(const DeviceMap& brokList,
                 html << "<td><a class='btn' href='/" << device << "/" << sensor << "'>" << sensor << "</a></td>";
             }
 
-            // Колонка значения
+            // Value column: toggle, photo placeholder, plain text or editable input
             if (params.type == "switch") {
                 const char* checked = (value == "1") ? "checked" : "";
                 html << "<td><form><label class=\"toggle\"><input title=\"" << params.name
@@ -113,13 +114,13 @@ std::string BrokerView::pageMain(const DeviceMap& brokList,
                      << "\" onkeypress=\"update(event)\" value=\"" << value << "\" /></form></td>";
             }
 
-            // Колонка времени обновления
+            // Last update time column
             html << "<td>" << format_time(updated) << "</td></tr>";
         }
     }
     html << "</table>";
-    
-    // Таблица подписанных устройств (отображается только при наличии активных подписок)
+
+    // Subscribers table (shown only when there are active subscriptions)
     if (!subscribers.empty()) {
         html << "<h2>Subscribers</h2>"
              << "<table><tr><th>Client IP</th><th>Device</th><th>Sensor</th><th>Time</th></tr>";
@@ -136,7 +137,7 @@ std::string BrokerView::pageMain(const DeviceMap& brokList,
     }
 
     html << BrokerLog::get_html();
-    
+
     html << "</body></html>";
     return html.str();
 }
@@ -155,11 +156,12 @@ std::string BrokerView::pageDevice(const DeviceMap& brokList, const std::string&
 
     auto dev_it = brokList.find(device);
     if (dev_it != brokList.end()) {
+        // Render one widget per sensor according to its configured type
         for (const auto& [sensor, sdata] : dev_it->second) {
             double value = 0.0;
             if (!sdata.value.empty()) {
                 if (!is_numeric(sdata.value, value)) {
-                    value = 1.0; // Строковое непустое значение интерпретируется как 1
+                    value = 1.0; // A non-empty string value is interpreted as 1
                 }
             }
 
@@ -168,6 +170,7 @@ std::string BrokerView::pageDevice(const DeviceMap& brokList, const std::string&
             std::string unit = !params.unit.empty() ? "(" + params.unit + ")" : "";
 
             if (params.type == "switch") {
+                // Toggle switch widget
                 const char* checked = (value > 0.0) ? "checked" : "";
                 html << "<div class=\"sensor switch\"><form><label class=\"toggle big\"><input id=\""
                      << device << "&" << sensor << "\" onchange=\"chkclk(event)\" value=\""
@@ -177,18 +180,20 @@ std::string BrokerView::pageDevice(const DeviceMap& brokList, const std::string&
                      << "<a class=\"edit-icon\" href=\"/" << device << "/" << sensor
                      << "/edit\">✎</a></div></form></div>";
             } else if (params.type == "photo") {
+                // Photo widget with auto-refreshing image source
                 html << "<div class=\"sensor photo\"><img src=\"" << params.link
                      << "\" name=\"myCam\" onload=\"refreshSrc(this)\">"
                      << "<div class=\"toggle-label\">" << params.name << " " << unit
                      << "<a class=\"edit-icon\" href=\"/" << device << "/" << sensor
                      << "/edit\">✎</a></div></div>";
             } else if (params.type == "text") {
+                // Plain text widget
                 html << "<div class=\"sensor text\"><div class=\"bigval bord\">" << sdata.value << "</div>"
                      << "<div class=\"toggle-label\">" << params.name << " " << unit
                      << "<a class=\"edit-icon\" href=\"/" << device << "/" << sensor
                      << "/edit\">✎</a></div></div>";
             } else {
-                // Виджет стрелочного индикатора (speedometer / gauge)
+                // Speedometer / gauge widget: map the value onto a 180-degree needle
                 int range = params.max - params.min;
                 double deg = (range != 0) ? ((value - params.min) / static_cast<double>(range)) * 180.0 : 0.0;
 
@@ -224,6 +229,7 @@ std::string BrokerView::pageChart(const std::string& device, const std::string& 
                                   time_t updated, const std::string& currPeriod) {
     SensorParams params = BrokerConf::getParams(device, sensor);
 
+    // Load the aggregated series and rotated labels for the selected period
     BrokerStat stat_engine;
     ChartData stat = stat_engine.get_chart_data_n_labels(device, sensor, currPeriod, updated);
 
@@ -240,6 +246,7 @@ std::string BrokerView::pageChart(const std::string& device, const std::string& 
 </head><body>
 <h1><a href='/'>Top</a> / <a href='/)" << device << "'>" << device << "</a> / " << sensor << "</h1><div>";
 
+    // Period selector: the active period is a disabled button, the rest are links
     const char* all_periods[] = {"minutes", "hours", "days", "weeks", "months"};
     for (const char* period : all_periods) {
         if (currPeriod == period) {
@@ -250,6 +257,7 @@ std::string BrokerView::pageChart(const std::string& device, const std::string& 
         }
     }
 
+    // Embed the chart data and instantiate MicroGraph on the canvas
     html << R"(<canvas id="chart"></canvas>
 <script>
 const data = {
@@ -272,6 +280,8 @@ const chart = new MicroGraph('chart', data);
 std::string BrokerView::pageEditSensor(const std::string& device, const std::string& sensor) {
     SensorParams params = BrokerConf::getParams(device, sensor);
 
+    // Edit form: type radios, name/unit, chart min/max, accuracy, revert,
+    // photo link, plus Delete and Save buttons. POSTs back to the same URL.
     std::ostringstream html;
     html << "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"UTF-8\"><title>Edit "
          << to_upper(sensor) << "</title>"

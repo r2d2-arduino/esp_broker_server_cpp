@@ -5,6 +5,9 @@
 #include <time.h>
 #include <sys/time.h>
 
+// Timekeeping and event scheduler: NTP synchronization, sunrise/sunset lookup,
+// persistence of the clock across reboots, and periodic hooks (day/hour/minute)
+// driven by check_timer() from the main loop.
 class BrokerTimer {
 private:
     int prev_day = 0;
@@ -29,10 +32,12 @@ public:
     static void set_wifi_connected(bool connected) { wifi_actualed = connected; }
     static bool is_wifi_connected() { return wifi_actualed.load(); }
 
+    // Persist / restore the system clock via /db/timer
     time_t save_time();
     time_t load_time();
-    bool sync_time(); // Фоновая задача: SNTP + восход/закат
+    bool sync_time(); // Background task: SNTP + sunrise/sunset refresh
 
+    // Persist / restore / refresh sunrise and sunset via /db/sunrize
     void save_sunrise();
     void load_sunrise();
     bool sync_sunrise();
@@ -48,6 +53,7 @@ public:
     struct tm get_curr_time() const;
     struct tm get_time_from_int(time_t value) const;
 
+    // Fire the periodic hooks when the day/hour/minute changes
     void check_timer();
 
     bool every_day();
