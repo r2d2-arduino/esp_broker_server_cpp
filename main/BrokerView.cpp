@@ -262,8 +262,8 @@ std::string BrokerView::pageChart(const std::string& device, const std::string& 
 <script>
 const data = {
     title: ")" << params.name << R"(",
-    xScale: [{ suffix: ")" << period_suffix << R"(", labels: [)" << join_strings(stat.labels, ", ") << R"(] }],
-    yScale: [{ suffix: ")" << params.unit << R"(", start: )" << params.min << ", end: " << params.max << R"(}],
+    xScale: [{ suffix: " )" << period_suffix << R"(", labels: [)" << join_strings(stat.labels, ", ") << R"(] }],
+    yScale: [{ suffix: " )" << params.unit << R"(", start: )" << params.min << ", end: " << params.max << R"(}],
     values: [ [)" << join_strings(stat.data, ", ") << R"(] ],
     names: [")" << sensor << R"("],
     colors: ['#743ee2'],
